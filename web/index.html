@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Panel de Revisión Pericial Forense</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-brand">
+      <span class="topbar-title">PANEL DE REVISIÓN FORENSE</span>
+      <span class="topbar-sep">|</span>
+      <span class="topbar-case" id="case-source-indicator">CASO: --</span>
+    </div>
+    <div class="topbar-metrics">
+      <span class="metric-item">TOTAL HALLAZGOS: <strong id="total-count">0</strong></span>
+      <span class="topbar-sep">|</span>
+      <span class="metric-item">PROCEDENCIA COMPLETA: <strong id="complete-count">0</strong></span>
+      <span class="topbar-sep">|</span>
+      <span class="metric-item" id="alert-metric-container">ALERTAS: <strong id="alert-count">0</strong></span>
+    </div>
+  </header>
+
+  <main class="workspace-grid">
+    <!-- Columna 1: Conversación técnica (desactivada) -->
+    <section class="col-conversation">
+      <div class="col-header">
+        <span class="col-tag">CANAL TÉCNICO</span>
+        <span class="status-badge-disabled">DESACTIVADO</span>
+      </div>
+      <div class="conversation-body">
+        <div class="disabled-notice">
+          <p class="notice-title">Integración pendiente</p>
+          <p class="notice-desc">
+            El canal de interacción asistida por modelo se encuentra desactivado en esta versión.
+            La revisión de hallazgos se realiza en modo de inspección directa y determinista.
+          </p>
+        </div>
+      </div>
+      <div class="conversation-footer">
+        <input type="text" disabled placeholder="Canal inactivo en v0.4.0" class="input-disabled">
+      </div>
+    </section>
+
+    <!-- Columna 2: Lista de hallazgos periciales -->
+    <section class="col-findings">
+      <div class="col-header">
+        <span class="col-tag">HALLAZGOS DE TRIAJE</span>
+      </div>
+      <div class="findings-filter-bar">
+        <input type="text" id="filter-search" placeholder="Filtrar por título..." class="filter-input">
+        <select id="filter-tool" class="filter-select">
+          <option value="">Todas las herramientas</option>
+          <option value="hash_evidence_file">hash_evidence_file</option>
+          <option value="get_file_metadata">get_file_metadata</option>
+          <option value="list_directory">list_directory</option>
+          <option value="build_timeline">build_timeline</option>
+        </select>
+      </div>
+      <div class="findings-list" id="findings-list-container">
+        <!-- Renderizado dinámico vía app.js -->
+      </div>
+    </section>
+
+    <!-- Columna 3: Detalle del hallazgo y procedencia -->
+    <section class="col-detail">
+      <div class="col-header">
+        <span class="col-tag">INSPECCIÓN Y DICTAMEN PERICIAL</span>
+      </div>
+      <div class="detail-scroll-area" id="detail-container">
+        <!-- Renderizado dinámico del hallazgo seleccionado -->
+        <div class="empty-selection">
+          Seleccione un hallazgo del listado central para inspeccionar su contenido y procedencia.
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="global-error-banner" class="error-banner" style="display: none;"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
+

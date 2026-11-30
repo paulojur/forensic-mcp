@@ -1,0 +1,90 @@
+{
+  "case_id": "TEST-INCOMPLETO",
+  "source_id": "TEST-SRC",
+  "exported_at_utc": "2026-11-13T16:00:00Z",
+  "total_findings": 3,
+  "complete_provenance_count": 1,
+  "findings": [
+    {
+      "id": "finding-test-001",
+      "title": "Hallazgo de prueba con procedencia completa",
+      "tool": "get_file_metadata",
+      "presented_at_utc": "2026-11-13T16:01:00Z",
+      "body": {
+        "metadata": {
+          "entry_number": 128,
+          "names": ["DETLOG.TXT"],
+          "allocated": true,
+          "actual_size_bytes": 70936,
+          "file_type": "regular",
+          "mtime_utc": "2004-08-19T13:41:00Z",
+          "atime_utc": "2004-08-20T10:15:00Z",
+          "ctime_utc": "2004-08-19T13:41:00Z",
+          "crtime_utc": "2004-08-19T13:40:00Z"
+        }
+      },
+      "provenance": {
+        "case_id": "TEST-INCOMPLETO",
+        "source_id": "TEST-SRC",
+        "hash": "sha256:65e2002fed0b286f49541c7e97dcec0dda913d51a063ceeed86782bdacda2312",
+        "inodo_ruta": "offset:63:inode:128:DETLOG.TXT",
+        "timestamp_utc": "2026-11-13T16:01:00Z",
+        "rpc_call_id": "call-valid-001"
+      },
+      "is_provenance_complete": true
+    },
+    {
+      "id": "finding-test-002",
+      "title": "Hallazgo simulado con hash de procedencia ausente (Alerta)",
+      "tool": "hash_evidence_file",
+      "presented_at_utc": "2026-11-13T16:02:00Z",
+      "body": {
+        "md5": "aee4fcd9301c03b3b054623ca261959a",
+        "sha256": "65e2002fed0b286f49541c7e97dcec0dda913d51a063ceeed86782bdacda2312",
+        "size_bytes": 4871301120,
+        "verified": true
+      },
+      "provenance": {
+        "case_id": "TEST-INCOMPLETO",
+        "source_id": "TEST-SRC",
+        "hash": "",
+        "inodo_ruta": "/evidence/hacking-case.dd",
+        "timestamp_utc": "2026-11-13T16:02:00Z",
+        "rpc_call_id": "call-incompleto-002"
+      },
+      "is_provenance_complete": false
+    },
+    {
+      "id": "finding-test-003",
+      "title": "Hallazgo simulado sin identificador RPC ni inodo (Alerta)",
+      "tool": "build_timeline",
+      "presented_at_utc": "2026-11-13T16:03:00Z",
+      "body": {
+        "total_matching": 1,
+        "offset": 0,
+        "limit": 10,
+        "has_more": false,
+        "events": [
+          {
+            "timestamp_utc": "2004-08-19T13:41:00Z",
+            "tag": "mtime",
+            "file_path": "/test.exe",
+            "inode": "999",
+            "size_bytes": 1024,
+            "is_allocated": true
+          }
+        ]
+      },
+      "provenance": {
+        "case_id": "TEST-INCOMPLETO",
+        "source_id": "",
+        "hash": "sha256:65e2002fed0b286f49541c7e97dcec0dda913d51a063ceeed86782bdacda2312",
+        "inodo_ruta": "",
+        "timestamp_utc": "2026-11-13T16:03:00Z",
+        "rpc_call_id": ""
+      },
+      "is_provenance_complete": false
+    }
+  ]
+}
+

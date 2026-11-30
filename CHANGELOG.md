@@ -10,7 +10,21 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 
 - Herramienta de *parsing* estructurado de registros de autenticación, sistema y transferencias (RF4).
 - Herramienta de ejecución de *scripts* preaprobados mediante catálogo cerrado versionado (RF5).
-- Integración del agente de IA y desarrollo de la interfaz web de revisión.
+- Integración autónoma del agente de IA en el canal de interacción del panel de revisión.
+
+## [0.4.0] - 2026-11-13
+
+### Añadido
+
+- Servidor backend HTTP local (`src/forensic_mcp/ui_server.py`) sobre biblioteca estándar (`http.server.ThreadingHTTPServer`) y Pydantic, con enlace exclusivo a bucle local (`127.0.0.1`), denegación estricta de `0.0.0.0`, verificación de cabeceras `Origin`/`Host`, restricción de `Content-Type: application/json` y límite duro de payload a 8 KB.
+- Interfaz web pericial estática y 100% desconectada en `web/` (`index.html`, `styles.css`, `app.js`) sin frameworks, sin empaquetadores ni dependencias externas, con paleta estricta de 7 colores, layout de 3 columnas (conversación técnica reservada, listado de hallazgos y detalle pericial) y métricas dinámicas de completitud de procedencia.
+- Persistencia de dictámenes de analista con cadena criptográfica de hashes (*tamper-evident hash chain*) en `decisions/decisions.jsonl` protegida por cerrojo de concurrencia y aislamiento fuera de la raíz de evidencia.
+- Script verificador de integridad de cadena `scripts/verify_decisions_chain.py` con validación de índices contiguos, encadenamiento y recálculo canónico de SHA-256.
+- Script exportador `scripts/export_findings.py` que genera `web/findings.json` invocando las herramientas del servidor MCP (`server.call_tool`), garantizando correlación 1:1 con `audit.jsonl` a través de `rpc_call_id` y cotejo con el gabarito oficial de NIST CFREDS.
+- Especificación técnica formal de esquemas y contratos de API en `docs/frontend-contract.md`.
+- Registro de decisión de arquitectura [ADR-006](docs/adr/006-backend-local-e-interfaz-offline.md).
+- Suite de pruebas ampliada con 11 nuevos casos de prueba automatizados: seguridad del servidor HTTP local (`tests/test_ui_server_security.py`), verificación y detección de adulteración en la cadena de dictámenes (`tests/test_decisions_chain.py`) y verificación de aislamiento estricto sin red en los ficheros estáticos (`tests/test_frontend_offline.py`).
+- Corrección de rutas absolutas codificadas en `tests/test_metadata.py` y `tests/test_timeline.py` para leer `FORENSIC_MCP_TEST_IMAGE` con omisión controlada mediante `skipif`, cumpliendo el requisito RNF3.
 
 ## [0.3.1] - 2026-11-13
 

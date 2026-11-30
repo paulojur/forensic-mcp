@@ -74,6 +74,56 @@ Ejecutar la suite de pruebas:
 pytest -v
 ```
 
+Nota sobre pruebas de integración: para ejecutar las pruebas que verifican The Sleuth Kit sobre la imagen real `hacking-case.dd`, defina la variable de entorno con la ruta a la imagen:
+```bash
+export FORENSIC_MCP_TEST_IMAGE="/ruta/a/hacking-case.dd"
+pytest -v
+```
+Si la variable no está configurada, las pruebas de integración con imagen real se omiten limpiamente mediante `skipif` conforme al requisito RNF3 (sin rutas absolutas fijas en el código).
+
+## Panel de revisión web pericial (v0.4.0)
+
+La versión v0.4.0 incluye un panel de revisión desconectado (*offline*) en `web/` para inspeccionar los hallazgos periciales y registrar dictámenes de analista con cadena criptográfica de custodia.
+
+> [!NOTE]
+> En la columna izquierda del panel, la zona de interacción de conversación técnica se presenta visualmente desactivada. La integración autónoma del agente de IA corresponde al siguiente hito (v0.5.0).
+
+### 1. Generación de hallazgos periciales (`findings.json`)
+
+Para exportar los hallazgos reales de triaje directamente a través del servidor MCP (registrando simultáneamente el rastro en `audit.jsonl` con el mismo `rpc_call_id`):
+
+```bash
+python3 scripts/export_findings.py --image "/ruta/a/hacking-case.dd"
+```
+
+El script genera `web/findings.json` conteniendo entre 12 y 20 hallazgos (integridad criptográfica cotejada con NIST CFREDS, metadatos de MFT, listados de directorio y líneas temporales).
+
+### 2. Arranque del servidor web local
+
+El servidor HTTP local (`src/forensic_mcp/ui_server.py`) utiliza exclusivamente la biblioteca estándar de Python y Pydantic, garantizando un entorno aislado y sin dependencias web adicionales:
+
+```bash
+python3 -m forensic_mcp.ui_server --port 8000
+```
+
+Por diseño de seguridad estricto, el servidor escucha **únicamente en bucle local (`127.0.0.1`)**. Si se intenta especificar una dirección como `0.0.0.0` mediante `--host`, el servidor aborta inmediatamente su ejecución.
+
+Para verificar que el servidor responde exclusivamente en `127.0.0.1`:
+```bash
+curl -I http://127.0.0.1:8000/
+```
+
+### 3. Verificación de la cadena criptográfica de dictámenes
+
+Las decisiones del perito (confirmar o descartar hallazgos con notas) se persisten en `decisions/decisions.jsonl` estructuradas en una cadena de hashes SHA-256 canónicos inmutables.
+
+Para auditar y validar la integridad matemática de toda la cadena:
+```bash
+python3 scripts/verify_decisions_chain.py
+```
+
+El verificador valida la continuidad de los índices (`1, 2, ...`), el enlace con el hash anterior y el recálculo canónico. Si algún registro ha sido manipulado manualmente, el script acusa el índice exacto y sale con código 1.
+
 ## Estructura del repositorio
 
 - `pyproject.toml`: definición del paquete, dependencias y punto de entrada `forensic-mcp`.
@@ -81,6 +131,7 @@ pytest -v
 - `README.md`: documentación principal del repositorio.
 - `CHANGELOG.md`: historial de cambios y elementos pendientes por versión.
 - `docs/adr/`: registros de decisiones de arquitectura (ADR).
+- `docs/frontend-contract.md`: especificación técnica formal del contrato de datos entre el servidor y el panel de revisión web.
 - `src/forensic_mcp/models.py`: modelos Pydantic de procedencia (`Provenance`), hashes (`HashResult`), metadados de inodo (`FileMetadataResult`), listado de directorios (`DirectoryListingResult`), líneas temporales (`TimelineResult`, `TimelineEvent`) y errores estructurados (`StructuredError`).
 - `src/forensic_mcp/evidence.py`: guardián de acceso de solo lectura (`open_evidence_readonly`) y confinamiento de rutas (`resolve_evidence_path`).
 - `src/forensic_mcp/audit.py`: registrador de auditoría JSONL *append-only* aislado del directorio de evidencias.
@@ -89,7 +140,11 @@ pytest -v
 - `src/forensic_mcp/tools/metadata.py`: extracción de metadados normalizados y listado paginado de directorios (RF2).
 - `src/forensic_mcp/tools/timeline.py`: generación en flujo, filtrado y paginación determinista de líneas temporales (RF3).
 - `src/forensic_mcp/server.py`: servidor `MCPServer` sobre `stdio`, exposición de herramientas (`hash_evidence_file`, `get_file_metadata`, `list_directory`, `build_timeline`) y captura controlada de errores.
-- `tests/`: *fixtures* sintéticas, salidas reales de TSK (`tests/fixtures/tsk/`) y pruebas automatizadas (37 pruebas).
+- `src/forensic_mcp/ui_server.py`: servidor HTTP local sobre biblioteca estándar y Pydantic con enlace exclusivo a `127.0.0.1` y validación de dictámenes.
+- `web/`: interfaz web pericial desconectada (*offline*) sin dependencias ni librerías externas.
+- `scripts/export_findings.py`: exportación de hallazgos consolidados a `web/findings.json` mediante llamadas directas al servidor MCP.
+- `scripts/verify_decisions_chain.py`: auditoría y verificación de integridad de la cadena criptográfica de dictámenes en `decisions.jsonl`.
+- `tests/`: suite de pruebas automatizadas (48 pruebas cubriendo seguridad, hashes, metadados, líneas temporales, backend local y frontend offline).
 
 ## Contrato de seguridad
 

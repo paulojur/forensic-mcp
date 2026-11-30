@@ -28,6 +28,12 @@ audit/
 evidence/
 evidences/
 
-# Red de seguridad para fixtures de prueba
+# Datos del panel web y decisiones de analista (generados localmente)
+web/findings.json
+decisions.jsonl
+decisions/
+
+# Red de seguridad para fixtures de prueba y de interfaz
 !tests/fixtures/**
 !tests/**/*.dd
+!web/fixtures/**

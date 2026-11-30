@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -14,13 +15,16 @@ from mcp.server.mcpserver.exceptions import ToolError
 from forensic_mcp.adapters.tsk import TSKAdapter
 from forensic_mcp.server import create_server
 
-REAL_IMAGE_PATH = Path("/mnt/f/Master Ciberseguridad/TFM/evidence/SCHARDT/hacking-case.dd")
+_ENV_IMAGE = os.environ.get("FORENSIC_MCP_TEST_IMAGE")
+REAL_IMAGE_PATH = Path(_ENV_IMAGE) if _ENV_IMAGE else None
 REAL_SHA256 = "65e2002fed0b286f49541c7e97dcec0dda913d51a063ceeed86782bdacda2312"
 
 
 def is_tsk_and_real_image_available() -> bool:
-    """Return True only if mmls is installed and the real 4.87 GB image is available."""
-    return shutil.which("mmls") is not None and REAL_IMAGE_PATH.exists()
+    """Return True only if mmls is installed and FORENSIC_MCP_TEST_IMAGE is defined and exists."""
+    if shutil.which("mmls") is None or REAL_IMAGE_PATH is None:
+        return False
+    return REAL_IMAGE_PATH.exists()
 
 
 @pytest.mark.skipif(
