@@ -88,6 +88,8 @@ La versión v0.4.0 incluye un panel de revisión desconectado (*offline*) en `we
 > [!NOTE]
 > En la columna izquierda del panel, la zona de interacción de conversación técnica se presenta visualmente desactivada. La integración autónoma del agente de IA corresponde al siguiente hito (v0.5.0).
 
+Al final de la columna de detalle, el bloque plegable «Guía de lectura de la procedencia» explica los seis campos de procedencia y distingue la fecha del artefacto de la fecha del acto pericial.
+
 ### 1. Generación de hallazgos periciales (`findings.json`)
 
 Para exportar los hallazgos reales de triaje directamente a través del servidor MCP (registrando simultáneamente el rastro en `audit.jsonl` con el mismo `rpc_call_id`):
@@ -112,6 +114,8 @@ Para verificar que el servidor responde exclusivamente en `127.0.0.1`:
 ```bash
 curl -I http://127.0.0.1:8000/
 ```
+
+Para demostrar el renderizado seguro ante datos hostiles de la evidencia (nombre de fichero con marcado HTML), abra `http://127.0.0.1:8000/?datos=fixtures/findings-hostil.json`.
 
 ### 3. Verificación de la cadena criptográfica de dictámenes
 
@@ -161,4 +165,5 @@ El código de este repositorio se distribuye bajo licencia MIT; consúltese el f
 Para citar este trabajo en contexto académico, remítase a la memoria del Trabajo Final de Máster: *MCP Server para la Automatización de Análisis Forense asistido por IA mediante agentes agénticos*, Paulo Ricardo de Oliveira, Máster Universitario en Ciberseguridad y Privacidad, Universitat Oberta de Catalunya (UOC), 2026–2027.
 
 La memoria del Trabajo Final de Máster se distribuye bajo la licencia Creative Commons Reconocimiento-NoComercial-CompartirIgual 3.0 España, conforme a la plantilla de la Universitat Oberta de Catalunya.
+
 

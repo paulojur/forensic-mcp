@@ -26,7 +26,10 @@
     <!-- Columna 1: Conversación técnica (desactivada) -->
     <section class="col-conversation">
       <div class="col-header">
-        <span class="col-tag">CANAL TÉCNICO</span>
+        <div class="col-header-text">
+          <span class="col-tag">CANAL TÉCNICO</span>
+          <span class="col-sub">Espacio reservado al diálogo con el agente.</span>
+        </div>
         <span class="status-badge-disabled">DESACTIVADO</span>
       </div>
       <div class="conversation-body">
@@ -46,7 +49,10 @@
     <!-- Columna 2: Lista de hallazgos periciales -->
     <section class="col-findings">
       <div class="col-header">
-        <span class="col-tag">HALLAZGOS DE TRIAJE</span>
+        <div class="col-header-text">
+          <span class="col-tag">HALLAZGOS DE TRIAJE</span>
+          <span class="col-sub">Resultados de las herramientas, ordenados por identificador.</span>
+        </div>
       </div>
       <div class="findings-filter-bar">
         <input type="text" id="filter-search" placeholder="Filtrar por título..." class="filter-input">
@@ -66,13 +72,33 @@
     <!-- Columna 3: Detalle del hallazgo y procedencia -->
     <section class="col-detail">
       <div class="col-header">
-        <span class="col-tag">INSPECCIÓN Y DICTAMEN PERICIAL</span>
-      </div>
-      <div class="detail-scroll-area" id="detail-container">
-        <!-- Renderizado dinámico del hallazgo seleccionado -->
-        <div class="empty-selection">
-          Seleccione un hallazgo del listado central para inspeccionar su contenido y procedencia.
+        <div class="col-header-text">
+          <span class="col-tag">INSPECCIÓN Y DICTAMEN PERICIAL</span>
+          <span class="col-sub">Resultado y procedencia del hallazgo seleccionado.</span>
         </div>
+      </div>
+      <div class="detail-scroll-area">
+        <div id="detail-container">
+          <!-- Renderizado dinámico del hallazgo seleccionado -->
+          <div class="empty-selection">
+            Seleccione un hallazgo de la lista para ver su resultado y su procedencia.
+          </div>
+        </div>
+        <details class="prov-guide">
+          <summary>Guía de lectura de la procedencia</summary>
+          <dl class="prov-guide-list">
+            <div><dt>case_id</dt><dd>identificador del caso pericial.</dd></div>
+            <div><dt>source_id</dt><dd>soporte o fuente física de la evidencia.</dd></div>
+            <div><dt>hash</dt><dd>SHA-256 de la imagen de origen, nunca de un fichero individual.</dd></div>
+            <div><dt>inodo_ruta</dt><dd>localizador del artefacto dentro de la imagen, por inodo y partición.</dd></div>
+            <div><dt>timestamp_utc</dt><dd>instante en que se ejecutó el análisis, no la fecha del artefacto.</dd></div>
+            <div><dt>rpc_call_id</dt><dd>identificador de la llamada, correlacionable 1:1 con el registro de auditoría.</dd></div>
+          </dl>
+          <p class="prov-guide-note">
+            La fecha de 2004 que aparece en los eventos es la del artefacto.
+            La fecha de la procedencia es la del acto pericial.
+          </p>
+        </details>
       </div>
     </section>
   </main>

@@ -57,3 +57,19 @@ def test_web_assets_are_strictly_offline():
 
     assert not violations, "\n".join(violations)
 
+
+
+def test_web_assets_use_no_browser_persistent_storage():
+    """web/ must not use localStorage, sessionStorage or indexedDB (no persisted browser state)."""
+    forbidden = ("localStorage", "sessionStorage", "indexedDB")
+    violations: list[str] = []
+
+    for file_path in WEB_DIR.rglob("*"):
+        if not file_path.is_file() or file_path.suffix not in (".html", ".css", ".js"):
+            continue
+        clean_text = _strip_comments(file_path.read_text(encoding="utf-8"), file_path.suffix)
+        for token in forbidden:
+            if token in clean_text:
+                violations.append(f"{file_path.relative_to(WEB_DIR)} uses {token}")
+
+    assert not violations, "\n".join(violations)

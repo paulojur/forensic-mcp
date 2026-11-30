@@ -32,7 +32,14 @@
 
   function showError(msg) {
     if (!errorBannerEl) return;
-    errorBannerEl.textContent = msg;
+    errorBannerEl.textContent = "";
+    const label = document.createElement("span");
+    label.className = "error-banner-label";
+    label.textContent = "ERROR DE DATOS";
+    const text = document.createElement("span");
+    text.textContent = msg;
+    errorBannerEl.appendChild(label);
+    errorBannerEl.appendChild(text);
     errorBannerEl.style.display = "block";
   }
 
@@ -125,19 +132,20 @@
       const resp = await fetch(dataFile);
       if (!resp.ok) {
         throw new Error(
-          `No se encontró el fichero de hallazgos '${dataFile}' (HTTP ${resp.status}). ` +
-          "Para generar findings.json a partir de la imagen real, ejecute: " +
-          "python3 scripts/export_findings.py --image <ruta_a_hacking-case.dd>"
+          `No hay datos de hallazgos: no se pudo leer '${dataFile}' (HTTP ${resp.status}). ` +
+          "Genérelos con: source .venv/bin/activate && python scripts/export_findings.py --image <ruta_a_hacking-case.dd>"
         );
       }
       currentFindingsData = await resp.json();
     } catch (err) {
       showError(err.message);
+      listContainerEl.innerHTML = '<div class="empty-selection">Aún no hay hallazgos que listar. Genere web/findings.json con: source .venv/bin/activate &amp;&amp; python scripts/export_findings.py --image &lt;ruta_a_hacking-case.dd&gt;</div>';
       return;
     }
 
     if (!currentFindingsData || !Array.isArray(currentFindingsData.findings)) {
-      showError("El formato de findings.json es inválido o no contiene un array de hallazgos.");
+      showError("El fichero de hallazgos tiene un formato no válido: falta la lista 'findings'. Vuelva a generarlo con scripts/export_findings.py.");
+      listContainerEl.innerHTML = '<div class="empty-selection">El fichero de hallazgos no se pudo interpretar. Vuelva a generarlo con scripts/export_findings.py.</div>';
       return;
     }
 
@@ -189,7 +197,7 @@
     listContainerEl.innerHTML = "";
 
     if (filtered.length === 0) {
-      listContainerEl.innerHTML = '<div class="empty-selection">No hay hallazgos que coincidan con el filtro.</div>';
+      listContainerEl.innerHTML = '<div class="empty-selection">Ningún hallazgo coincide con la búsqueda o el filtro. Vacíe el cuadro de búsqueda o elija "Todas las herramientas".</div>';
       return;
     }
 
@@ -249,7 +257,7 @@
   function renderDetail(id) {
     const finding = currentFindingsData.findings.find((f) => f.id === id);
     if (!finding) {
-      detailContainerEl.innerHTML = '<div class="empty-selection">Hallazgo no encontrado.</div>';
+      detailContainerEl.innerHTML = '<div class="empty-selection">El hallazgo solicitado no existe en los datos cargados. Seleccione otro hallazgo de la lista.</div>';
       return;
     }
 
@@ -296,7 +304,7 @@
             value="${decision ? escapeHtml(decision.analyst_note || "") : ""}">
         </div>
         <div class="decision-status-line" id="decision-status-line">
-          ${decision ? `Registrado en cadena (Índice ${decision.index}) | Hash: ${escapeHtml(decision.record_sha256)}` : 'Pendiente de dictamen.'}
+          ${decision ? `Registrado en cadena (Índice ${escapeHtml(decision.index)}) | Hash: ${escapeHtml(decision.record_sha256)}` : 'Pendiente de dictamen.'}
         </div>
       </div>
 
@@ -442,7 +450,7 @@
 
     return `
       <p style="font-size: var(--fs-11); color: var(--color-tinta-secundaria); margin-bottom: 6px;">
-        Mostrando ${entries.length} de ${body.total_entries || entries.length} entradas (offset: ${body.offset || 0}, límite: ${body.limit || entries.length})
+        Mostrando ${entries.length} de ${escapeHtml(body.total_entries || entries.length)} entradas (offset: ${escapeHtml(body.offset || 0)}, límite: ${escapeHtml(body.limit || entries.length)})
       </p>
       <table class="data-table">
         <thead>
@@ -481,7 +489,7 @@
 
     return `
       <p style="font-size: var(--fs-11); color: var(--color-tinta-secundaria); margin-bottom: 6px;">
-        Mostrando ${events.length} de ${body.total_matching || events.length} eventos cronológicos normalizados
+        Mostrando ${events.length} de ${escapeHtml(body.total_matching || events.length)} eventos cronológicos normalizados
       </p>
       <table class="data-table">
         <thead>
@@ -552,9 +560,10 @@
     `;
   }
 
-  function escapeHtml(str) {
-    if (!str) return "";
-    return String(str)
+  function escapeHtml(value) {
+    // Evidence is untrusted: every value interpolated into markup goes through here.
+    if (value === undefined || value === null) return "";
+    return String(value)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")

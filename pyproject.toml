@@ -23,5 +23,6 @@ forensic-mcp = "forensic_mcp.server:main"
 where = ["src"]
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = ["tests"]
 

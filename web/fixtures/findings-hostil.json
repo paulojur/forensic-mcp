@@ -1,0 +1,49 @@
+{
+  "case_id": "DEMO-HOSTIL",
+  "source_id": "DEMO-SRC",
+  "exported_at_utc": "2026-11-30T15:00:00Z",
+  "total_findings": 1,
+  "complete_provenance_count": 1,
+  "findings": [
+    {
+      "id": "finding-hostil-001",
+      "title": "Demostración de renderizado seguro ante nombre de fichero hostil",
+      "tool": "build_timeline",
+      "presented_at_utc": "2026-11-30T15:00:00Z",
+      "body": {
+        "total_matching": 1,
+        "offset": 0,
+        "limit": 10,
+        "has_more": false,
+        "next_offset": null,
+        "events": [
+          {
+            "timestamp_utc": "2004-08-19T13:41:00Z",
+            "tag": "mtime",
+            "file_path": "<img src=x onerror=alert(1)>",
+            "inode": "999",
+            "size_bytes": 1024,
+            "is_allocated": true,
+            "provenance": {
+              "case_id": "DEMO-HOSTIL",
+              "source_id": "DEMO-SRC",
+              "hash": "sha256:65e2002fed0b286f49541c7e97dcec0dda913d51a063ceeed86782bdacda2312",
+              "inodo_ruta": "offset:63:inode:999:mtime",
+              "timestamp_utc": "2026-11-30T15:00:00Z",
+              "rpc_call_id": "call-demo-hostil-001"
+            }
+          }
+        ]
+      },
+      "provenance": {
+        "case_id": "DEMO-HOSTIL",
+        "source_id": "DEMO-SRC",
+        "hash": "sha256:65e2002fed0b286f49541c7e97dcec0dda913d51a063ceeed86782bdacda2312",
+        "inodo_ruta": "offset:63:inode:999:mtime",
+        "timestamp_utc": "2026-11-30T15:00:00Z",
+        "rpc_call_id": "call-demo-hostil-001"
+      },
+      "is_provenance_complete": true
+    }
+  ]
+}

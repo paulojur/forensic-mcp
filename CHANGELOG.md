@@ -12,6 +12,24 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 - Herramienta de ejecución de *scripts* preaprobados mediante catálogo cerrado versionado (RF5).
 - Integración autónoma del agente de IA en el canal de interacción del panel de revisión.
 
+## [0.4.1] - 2026-11-30
+
+### Seguridad
+
+- Endurecimiento del renderizado de web/app.js: la evidencia se trata como dato, nunca como marcado. Se escapan los valores restantes de indings.json interpolados en plantillas y scapeHtml trata uniformemente los valores no nulos.
+- Nuevo 	ests/test_frontend_rendering.py (payload <img src=x onerror=alert(1)> como texto, auditoría estática de interpolaciones y prohibición de sumideros HTML alternativos).
+
+### Añadido
+
+- Línea de apoyo de 12 px bajo el título de cada una de las tres zonas del panel.
+- Estados vacíos con instrucción: sin resultados tras filtrar, sin hallazgo seleccionado y `findings.json` ausente o mal formado (con el comando completo de `scripts/export_findings.py`).
+- Bloque colapsable «Guía de lectura de la procedencia» con `<details>` nativo, sin JavaScript ni estado, que aclara que la fecha de 2004 es la del artefacto y la de la procedencia la del acto pericial.
+- Prueba que falla si `web/` usa `localStorage`, `sessionStorage` o `indexedDB`.
+
+### Modificado
+
+- Solo texto visible y estructura estática de `web/`; backend, herramientas, `Provenance` y contrato de seguridad intactos.
+
 ## [0.4.0] - 2026-11-13
 
 ### Añadido
@@ -85,3 +103,5 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 [0.2.1]: https://github.com/paulojur/forensic-mcp/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/paulojur/forensic-mcp/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/paulojur/forensic-mcp/releases/tag/v0.1.0
+
+

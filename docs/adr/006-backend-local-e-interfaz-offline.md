@@ -65,8 +65,19 @@ recae sobre el servidor MCP, que es quien lee la evidencia. El backend de
 interfaz nunca abre artefactos de la imagen: solo sirve ficheros estáticos y
 escribe el registro de dictámenes.
 
+### 9. Micro-copy en lugar de tour guiado
+El panel lo usa un único analista, de forma repetida, que aprende la interfaz una sola vez; además, la banca lo lee en capturas dentro de la memoria, no en ejecución. Un tour guiado se descarta porque resuelve un problema que existe una única vez, exige estado persistido para saber que ya fue visto (contrario al principio de no persistir estado en el navegador) y es el patrón visual más reconocible de un producto genérico. La solución adoptada es nombrar en lugar de explicar: una línea de apoyo bajo cada zona, estados vacíos con instrucción y una guía de lectura de la procedencia en `<details>` nativo, sin JavaScript. La prueba `tests/test_frontend_offline.py` impide que se introduzcan `localStorage`, `sessionStorage` o `indexedDB`. Limitación asumida: la guía colapsada no aparece en capturas; para la memoria se captura con la guía abierta.
+
+Coherencia del código de color: en este panel el color de alerta significa únicamente procedencia incompleta. El banner de error de datos (fichero ausente o mal formado) usa por ello tinta, con la etiqueta «ERROR DE DATOS» y un borde izquierdo de 1 px; atribuir un segundo significado al alerta vaciaría el código de color.
+
+### 10. La evidencia es dato, nunca marcado
+La evidencia es la fuente de datos más hostil del sistema: un nombre de fichero puede contener marcado HTML o JavaScript (`<img src=x onerror=alert(1)>` es un nombre válido en NTFS). Una interfaz que lo interpretase como marcado ejecutaría código elegido por el autor de la evidencia dentro del panel del analista. Auditoría de `web/app.js`: los campos de evidencia (`file_path`, nombres de fichero, `inodo_ruta`, `inode`) ya pasaban por `escapeHtml`; no se encontró una vulnerabilidad explotable. Sí se encontraron valores de `findings.json` interpolados sin escapar (`total_entries`, `offset`, `limit`, `total_matching` y el índice de decisión), que hoy son números generados por el servidor pero no están garantizados; ahora también se escapan. `escapeHtml` pasó a tratar de forma uniforme cualquier valor no nulo (antes descartaba valores falsos como `0`). Se añade `tests/test_frontend_rendering.py`, que (1) comprueba que la cadena de reemplazos de `escapeHtml` convierte el payload en texto, (2) analiza `app.js` y falla ante cualquier interpolación en una plantilla con marcado que no sea `escapeHtml(...)` ni esté en una lista cerrada de formas sin evidencia, y (3) prohíbe otros sumideros (`outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`). Limitación asumida: no hay motor de JavaScript en el entorno de pruebas, por lo que el contrato se verifica de forma estática y no renderizando el DOM; la defensa de `escapeHtml` se mantiene como una sola función central, no repartida por el código.
+
 ## Consecuencias
 
 - **Positivas:** Seguridad absoluta contra exfiltración en el navegador; trazabilidad criptográfica de las decisiones del perito independiente del almacenamiento volátil del navegador; cero dependencias añadidas a `pyproject.toml`; verificación automatizada de cadena rota.
 - **Negativas / Limitaciones:** `ThreadingHTTPServer` de la biblioteca estándar carece de optimizaciones avanzadas para concurrencias masivas, lo cual resulta plenamente aceptable para su uso exclusivo en una sesión local de un único perito (`127.0.0.1`).
+
+
+
 
