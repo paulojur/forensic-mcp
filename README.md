@@ -128,17 +128,51 @@ python3 scripts/verify_decisions_chain.py
 
 El verificador valida la continuidad de los índices (`1, 2, ...`), el enlace con el hash anterior y el recálculo canónico. Si algún registro ha sido manipulado manualmente, el script acusa el índice exacto y sale con código 1.
 
+## Capa agéntica CLI sobre MCP `stdio` (v0.5.0)
+
+El agente CLI (`scripts/agent.py`) conecta el modelo local `llama3.2:3b` (vía Ollama en `127.0.0.1:11434`, `num_ctx=2048`) con el servidor MCP lanzado como subproceso aislado sobre `stdio`. El prompt de sistema está versionado en `agent/prompts/system_es.md` y las sesiones se guardan en `agent/sessions/` (ignoradas en git).
+
+### Condición A (línea base manual, fuera del harness)
+No invoca el modelo ni crea fichero de sesión; muestra la referencia al guion manual fijo y sale con código `2`:
+```bash
+source .venv/bin/activate
+python scripts/agent.py --condition A
+```
+
+### Condición B (modelo sin herramientas, harness simétrico)
+Usa exactamente el mismo harness, prompt de sistema, modelo, hiperparámetros y puerta humana `s/n` que la condición C, con la lista de herramientas vacía:
+```bash
+source .venv/bin/activate
+python scripts/agent.py --condition B \
+  --question "¿Cuál es el hash SHA-256 de la imagen forense?"
+```
+
+### Condición C (modelo + servidor MCP por `stdio`)
+Descubre dinámicamente las herramientas vía `list_tools()`, exige respaldo de herramienta antes de aceptar afirmaciones, muestra los seis campos de procedencia tomados del servidor y registra el dictamen `s/n` en la cadena unificada `decisions/decisions.jsonl`:
+```bash
+source .venv/bin/activate
+python scripts/agent.py --condition C \
+  --image "/ruta/a/hacking-case.dd" \
+  --question "Lista el contenido del directorio raíz de la imagen forense."
+```
+
+*(Para pruebas automatizadas existe `--non-interactive`, que marca `non_interactive: true` y `human_verdict: "auto"` en la traza para que el análisis experimental excluya esas ejecuciones).*
+
 ## Estructura del repositorio
 
 - `pyproject.toml`: definición del paquete, dependencias y punto de entrada `forensic-mcp`.
 - `LICENSE`: licencia MIT del proyecto.
 - `README.md`: documentación principal del repositorio.
 - `CHANGELOG.md`: historial de cambios y elementos pendientes por versión.
-- `docs/adr/`: registros de decisiones de arquitectura (ADR).
+- `docs/adr/`: registros de decisiones de arquitectura (`ADR-001` a `ADR-007`).
 - `docs/frontend-contract.md`: especificación técnica formal del contrato de datos entre el servidor y el panel de revisión web.
+- `agent/prompts/system_es.md`: prompt de sistema versionado en castellano para el agente CLI.
 - `src/forensic_mcp/models.py`: modelos Pydantic de procedencia (`Provenance`), hashes (`HashResult`), metadados de inodo (`FileMetadataResult`), listado de directorios (`DirectoryListingResult`), líneas temporales (`TimelineResult`, `TimelineEvent`) y errores estructurados (`StructuredError`).
 - `src/forensic_mcp/evidence.py`: guardián de acceso de solo lectura (`open_evidence_readonly`) y confinamiento de rutas (`resolve_evidence_path`).
 - `src/forensic_mcp/audit.py`: registrador de auditoría JSONL *append-only* aislado del directorio de evidencias.
+- `src/forensic_mcp/decisions.py`: cadena criptográfica unificada de dictámenes humanos (`decisions.jsonl`) con `RLock` y bloqueo entre procesos `fcntl.flock`.
+- `src/forensic_mcp/mcp_client.py`: cliente MCP oficial sobre transporte `stdio`, proyección compacta de esquemas en runtime e inyección de constantes de sesión.
+- `src/forensic_mcp/agent.py`: harness del agente (cliente HTTP `urllib` solo loopback, política de presupuesto de 2048 tokens, puerta humana `s/n` y registro de sesiones).
 - `src/forensic_mcp/adapters/tsk.py`: adaptador de The Sleuth Kit (`mmls`, `fls`, `istat`) con verificación de geometría MBR, timeouts, *parsers* de texto y streaming de *bodyfile*.
 - `src/forensic_mcp/tools/hashing.py`: cálculo y verificación de hashes MD5 y SHA-256 (RF1).
 - `src/forensic_mcp/tools/metadata.py`: extracción de metadados normalizados y listado paginado de directorios (RF2).
@@ -146,9 +180,11 @@ El verificador valida la continuidad de los índices (`1, 2, ...`), el enlace co
 - `src/forensic_mcp/server.py`: servidor `MCPServer` sobre `stdio`, exposición de herramientas (`hash_evidence_file`, `get_file_metadata`, `list_directory`, `build_timeline`) y captura controlada de errores.
 - `src/forensic_mcp/ui_server.py`: servidor HTTP local sobre biblioteca estándar y Pydantic con enlace exclusivo a `127.0.0.1` y validación de dictámenes.
 - `web/`: interfaz web pericial desconectada (*offline*) sin dependencias ni librerías externas.
+- `scripts/agent.py`: interfaz CLI del agente forense (`--condition A|B|C`).
 - `scripts/export_findings.py`: exportación de hallazgos consolidados a `web/findings.json` mediante llamadas directas al servidor MCP.
 - `scripts/verify_decisions_chain.py`: auditoría y verificación de integridad de la cadena criptográfica de dictámenes en `decisions.jsonl`.
-- `tests/`: suite de pruebas automatizadas (48 pruebas cubriendo seguridad, hashes, metadados, líneas temporales, backend local y frontend offline).
+- `scripts/mini-benchmark.py`: evaluación reproducible de modelos locales sobre las firmas reales de `list_tools()`.
+- `tests/`: suite de pruebas automatizadas (68 pruebas cubriendo contrato de seguridad, herramientas MCP, cliente `stdio`, agente CLI, cadena unificada de dictámenes, backend local y frontend offline).
 
 ## Contrato de seguridad
 

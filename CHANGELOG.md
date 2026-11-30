@@ -10,7 +10,20 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 
 - Herramienta de *parsing* estructurado de registros de autenticación, sistema y transferencias (RF4).
 - Herramienta de ejecución de *scripts* preaprobados mediante catálogo cerrado versionado (RF5).
-- Integración autónoma del agente de IA en el canal de interacción del panel de revisión.
+- Lectura en solo-lectura de sesiones del agente (`agent/sessions/*.json`) desde el panel web.
+
+## [0.5.0] - 2026-11-30
+
+### Añadido
+
+- Capa agéntica CLI (`scripts/agent.py`, `src/forensic_mcp/agent.py`) para las condiciones experimentales A (guion manual, salida 2), B (modelo sin herramientas, harness simétrico) y C (modelo local `llama3.2:3b` sobre el servidor MCP).
+- Cliente MCP estándar por transporte `stdio` (`src/forensic_mcp/mcp_client.py`) con descubrimiento dinámico de herramientas (`list_tools()`), proyección compacta de esquemas para `num_ctx=2048` e inyección determinista de constantes de sesión en el harness.
+- Cliente HTTP mínimo sobre `urllib` de biblioteca estándar con validación estricta de bucle local (RNF1) y política de presupuesto de contexto (`N=5` en `build_timeline`, `N=10` en `list_directory`, deduplicación `shared_provenance` exclusiva para el modelo, resúmenes deterministas de turnos previos y alerta al superar el 90 % de `num_ctx`).
+- Prompt de sistema versionado en castellano en `agent/prompts/system_es.md`, puerta humana obligatoria `s/n` en terminal (más `--non-interactive` marcado con `human_verdict: "auto"` para pruebas) y bloqueo en código de afirmaciones sin respaldo de herramienta.
+- Módulo compartido `src/forensic_mcp/decisions.py` con `RLock` y `fcntl.flock` entre procesos (degradación documentada en Windows) que unifica el registro de dictámenes de panel y agente en `decisions.jsonl` manteniendo compatibilidad total con `scripts/verify_decisions_chain.py`.
+- Campos opcionales retrocompatibles `provenance` y `rpc_call_id` en la raíz de `TimelineResult` para trazabilidad de pruebas negativas (`events == []`), documentados en la sección 2.4 de `docs/frontend-contract.md`.
+- Re-ejecución de `scripts/mini-benchmark.py` con las firmas reales descubiertas por `list_tools()` y nota de corrección fechada en [ADR-005](docs/adr/005-seleccion-modelo-local-capa-agentica.md).
+- Registro de decisión de arquitectura [ADR-007](docs/adr/007-capa-agentica-cli-mcp-stdio.md) y 16 nuevas pruebas automatizadas (`tests/test_mcp_stdio_client.py`, `tests/test_agent.py` y pruebas de cadena mixta en `tests/test_decisions_chain.py`).
 
 ## [0.4.1] - 2026-11-30
 
