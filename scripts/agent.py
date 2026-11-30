@@ -28,6 +28,7 @@ from forensic_mcp.agent import (
     DEFAULT_NUM_CTX,
     DEFAULT_OLLAMA_URL,
     OllamaClient,
+    SourceHashVerificationError,
     format_provenance_block,
     handle_condition_a,
     run_agent_session,
@@ -161,24 +162,28 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     condition: Literal["B", "C"] = args.condition
-    session_doc, session_file = asyncio.run(
-        run_agent_session(
-            condition=condition,
-            question=args.question.strip(),
-            image_path=image_path,
-            case_id=args.case_id,
-            source_id=args.source_id,
-            source_hash=args.source_hash,
-            session_id=args.session_id,
-            evidence_root=evidence_root,
-            audit_log_path=audit_log_path,
-            decisions_log_path=decisions_log_path,
-            sessions_dir=sessions_dir,
-            ollama_client=ollama_client,
-            max_turns=args.max_turns,
-            non_interactive=args.non_interactive,
+    try:
+        session_doc, session_file = asyncio.run(
+            run_agent_session(
+                condition=condition,
+                question=args.question.strip(),
+                image_path=image_path,
+                case_id=args.case_id,
+                source_id=args.source_id,
+                source_hash=args.source_hash,
+                session_id=args.session_id,
+                evidence_root=evidence_root,
+                audit_log_path=audit_log_path,
+                decisions_log_path=decisions_log_path,
+                sessions_dir=sessions_dir,
+                ollama_client=ollama_client,
+                max_turns=args.max_turns,
+                non_interactive=args.non_interactive,
+            )
         )
-    )
+    except SourceHashVerificationError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
     if args.non_interactive:
         print(session_doc["final_proposal"])

@@ -54,13 +54,25 @@ El prompt de sistema reside en [agent/prompts/system_es.md](../../agent/prompts/
 - En Condición C, si el modelo emite texto sin haber obtenido al menos un resultado de herramienta válido, el harness bloquea la afirmación (`unbacked_claim_blocked: true`) en código.
 - Toda transición crítica (propuesta conclusiva o cierre por abstención) detiene la ejecución, muestra la propuesta junto con los seis campos de procedencia tomados literalmente del servidor y exige dictamen humano `s/n` antes de cerrar la sesión.
 
-## Limitaciones conocidas del modelo local
+### 9. Verificación del hash declarado antes del primer turno
+**Riesgo detectado:** en `src/forensic_mcp/tools/metadata.py` (`get_cached_or_compute_image_hash`), cuando el cliente suministra `source_hash`, el servidor lo normaliza y lo devuelve literalmente sin leer la imagen; la única validación previa es sintáctica (`^sha256:[0-9a-f]{64}$` en `Provenance.hash`). Un `--source-hash` erróneo pero bien formado en la CLI quedaría estampado como procedencia no verificada en todas las respuestas y en `audit.jsonl`.
 
-La re-evaluación documentada en la nota de corrección de la [ADR-005](005-seleccion-modelo-local-capa-agentica.md) (2026-11-30) sobre las firmas reales de `list_tools()` evidenció dos límites operativos de `llama3.2:3b` (`15/15` en herramienta correcta, `10/15` en argumentos válidos):
-1. Fabricación de un `expected_hash` sintético en `Q1_hash` al carecer el parámetro opcional de descripción en el esquema Pydantic (rechazado con seguridad por el servidor con `INVALID_INPUT`).
-2. Varianza residual en GPU en `Q4_tl_prefix` (`1/3` válido pese a `temperature=0` y `seed=42`).
+**Solución adoptada en el harness:** al arrancar una sesión en Condición C, si se suministra `--source-hash`, el harness invoca `hash_evidence_file(expected_hash=source_hash)` sobre el cliente `stdio` existente **antes del turno 1** (sin invocar al modelo). Si `verified` no es `True` (o el servidor devuelve error), la sesión se aborta de inmediato con error explícito, código de salida no cero y sin escribir fichero de traza. Si la verificación tiene éxito, se registran `source_hash_verified: true` y `source_hash_verification_rpc_call_id` en el JSON de sesión (manteniendo esa llamada separada de la regla de respaldo de las preguntas del analista).
 
-Estas limitaciones refuerzan la arquitectura adoptada: el modelo asiste en la selección y síntesis, mientras que la validez de argumentos, el determinismo (RNF2), la procedencia y la aprobación final recaen sobre el servidor MCP, el harness y el perito humano.
+**Coste medido y alternativa rechazada:** esta verificación implica una lectura secuencial completa de la imagen de 4,87 GB por sesión en Condición C (~65 s en `/mnt/f`), asumible al ejecutarse una sola vez al inicio de la sesión. Se rechazó la alternativa de modificar `get_cached_or_compute_image_hash` en el servidor MCP para no alterar la superficie ya estabilizada de herramientas en v0.5.0.
+
+**Asimetría declarada entre Condición B y Condición C:** en Condición B no existen herramientas MCP, por lo que `--source-hash` no es verificable; sin embargo, la Condición B tampoco emite aserciones de procedencia respaldadas por herramientas sobre la imagen, de modo que esta verificación previa no sesga la comparación experimental entre B y C.
+
+## Limitaciones conocidas del modelo local y encuadre del RNF2
+
+La re-evaluación documentada en la sección «Reconciliación con firmas reales del servidor (2026-11-30)» de la [ADR-005](005-seleccion-modelo-local-capa-agentica.md) sobre las firmas reales de `list_tools()` evidenció dos límites operativos de `llama3.2:3b` (`15/15` en herramienta correcta, `10/15` en argumentos válidos, media `1,00 s`, dispersión `0,28–3,27 s`):
+1. Fabricación de un `expected_hash` sintético en `3/3` ejecuciones de `Q1_hash` al carecer el parámetro opcional de descripción en el esquema Pydantic (rechazado con seguridad por el servidor con `INVALID_INPUT`, lo que valida la necesidad de validación semántica en el servidor también para el modelo adoptado).
+2. No determinismo en la generación de argumentos del modelo: en `Q4_tl_prefix`, `llama3.2:3b` emitió `path_prefix: ""` en `2/3` ejecuciones pese a fijar `temperature=0` y `seed=42`.
+
+**Encuadre explícito del RNF2:**
+- El determinismo es propiedad exclusiva del servidor MCP y de sus herramientas, demostrada por `test_real_image_build_timeline_determinism` — no del modelo local 3B.
+- La generación de argumentos por el modelo no es determinista.
+- La reproducibilidad del análisis queda garantizada por la traza de sesión (`agent/sessions/*.json`), que fija los argumentos efectivamente ejecutados y su `rpc_call_id` correlacionado con `audit.jsonl`, y por la puerta humana (`s/n`) registrada en `decisions.jsonl` — no por el modelo.
 
 ## Consecuencias
 

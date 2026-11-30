@@ -64,6 +64,10 @@ MANUAL_CONDITION_A_MESSAGE = (
 )
 
 
+class SourceHashVerificationError(RuntimeError):
+    """Raised when --source-hash fails verification against hash_evidence_file before turn 1."""
+
+
 @dataclass(frozen=True)
 class ParsedToolCall:
     """Normalized tool call extracted from an Ollama chat message."""
@@ -591,6 +595,8 @@ async def run_agent_session(
     provenance_blocks: list[dict[str, Any]] = []
     all_rpc_call_ids: list[str] = []
     context_warnings: list[dict[str, Any]] = []
+    source_hash_verified: bool | None = None
+    source_hash_verification_rpc_call_id: str | None = None
     next_turn_id = 1
 
     # Turn 1: user question
@@ -606,12 +612,43 @@ async def run_agent_session(
     next_turn_id += 1
 
     async def _run_loop(active_mcp: Any | None) -> tuple[str, bool, bool, list[str]]:
-        nonlocal next_turn_id
+        nonlocal next_turn_id, source_hash_verified, source_hash_verification_rpc_call_id
         if condition == "C":
             assert active_mcp is not None
             discovered_tools: list[ToolDescriptor] = await active_mcp.list_tools()
             tools_by_name = {t.name: t for t in discovered_tools}
             ollama_tools = project_tools_for_ollama(discovered_tools, bind_session_constants=True)
+
+            # Pre-turn-1 verification of CLI-declared --source-hash over MCP stdio
+            if source_hash and source_hash.strip():
+                assert image_path is not None
+                if "hash_evidence_file" not in tools_by_name:
+                    raise SourceHashVerificationError(
+                        "Cannot verify --source-hash: server does not expose 'hash_evidence_file'."
+                    )
+                verify_outcome = await active_mcp.call_tool(
+                    "hash_evidence_file",
+                    {
+                        "file_path": str(image_path),
+                        "case_id": case_id,
+                        "source_id": source_id,
+                        "expected_hash": source_hash.strip(),
+                    },
+                )
+                if verify_outcome.status != "ok" or verify_outcome.payload.get("verified") is not True:
+                    actual_sha = verify_outcome.payload.get("sha256")
+                    detail = (
+                        f"error={verify_outcome.error_code}: {verify_outcome.error_message}"
+                        if verify_outcome.status != "ok"
+                        else f"verified={verify_outcome.payload.get('verified')}, actual_sha256={actual_sha}"
+                    )
+                    raise SourceHashVerificationError(
+                        f"Verificación de --source-hash fallida antes del turno 1 "
+                        f"(declarado={source_hash.strip()}, {detail}, "
+                        f"rpc_call_id={verify_outcome.rpc_call_id}). Sesión abortada."
+                    )
+                source_hash_verified = True
+                source_hash_verification_rpc_call_id = verify_outcome.rpc_call_id
         else:
             discovered_tools = []
             tools_by_name = {}
@@ -854,6 +891,8 @@ async def run_agent_session(
         "grounded": grounded,
         "unbacked_claim_blocked": unbacked_claim_blocked,
         "had_empty_result": had_empty,
+        "source_hash_verified": source_hash_verified,
+        "source_hash_verification_rpc_call_id": source_hash_verification_rpc_call_id,
         "rpc_call_ids": all_rpc_call_ids,
         "provenance_blocks": provenance_blocks,
         "context_warnings": context_warnings,

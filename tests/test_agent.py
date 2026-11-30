@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import os
@@ -15,6 +16,7 @@ import pytest
 from forensic_mcp.agent import (
     DEFAULT_NUM_CTX,
     OllamaClient,
+    SourceHashVerificationError,
     build_model_messages,
     handle_condition_a,
     load_system_prompt,
@@ -467,6 +469,139 @@ def test_versioned_system_prompt_contains_mandatory_rules() -> None:
     assert "s/n" in rendered
 
 
+def test_condition_c_aborts_before_turn_1_on_fake_source_hash(
+    small_dd_image: Path,
+    evidence_dir: Path,
+    audit_log_path: Path,
+    tmp_path: Path,
+) -> None:
+    """Fake (but syntactically valid) --source-hash aborts Condition C before turn 1 without trace."""
+    sessions_dir = tmp_path / "sessions"
+    fake_hash = f"sha256:{'0' * 64}"
+    ollama_called = False
+
+    def _forbid_ollama(_url: str, _payload: dict[str, Any]) -> dict[str, Any]:
+        nonlocal ollama_called
+        ollama_called = True
+        raise AssertionError("Ollama must never be invoked when --source-hash fails verification")
+
+    with pytest.raises(SourceHashVerificationError, match="Verificación de --source-hash fallida"):
+        asyncio.run(
+            run_agent_session(
+                condition="C",
+                question="Lista el directorio raíz.",
+                image_path=small_dd_image,
+                case_id="CASE-FAKEHASH",
+                source_id="SRC-SMALL",
+                source_hash=fake_hash,
+                evidence_root=evidence_dir,
+                audit_log_path=audit_log_path,
+                sessions_dir=sessions_dir,
+                ollama_client=OllamaClient(transport=_forbid_ollama),
+                non_interactive=True,
+            )
+        )
+
+    assert ollama_called is False
+    assert not sessions_dir.exists() or list(sessions_dir.glob("*.json")) == []
+
+    # Also verify CLI returns non-zero exit code without writing any session file
+    cli_code = agent_cli_main(
+        [
+            "--condition",
+            "C",
+            "--image",
+            str(small_dd_image),
+            "--evidence-root",
+            str(evidence_dir),
+            "--audit-log",
+            str(audit_log_path),
+            "--sessions-dir",
+            str(sessions_dir),
+            "--source-hash",
+            fake_hash,
+            "--question",
+            "Lista el directorio raíz.",
+            "--non-interactive",
+        ]
+    )
+    assert cli_code != 0
+    assert not sessions_dir.exists() or list(sessions_dir.glob("*.json")) == []
+
+    # Verification failure is still auditable in audit.jsonl
+    audit_records = [
+        json.loads(line)
+        for line in audit_log_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert any(
+        r["tool"] == "hash_evidence_file"
+        and r["status"] == "ok"
+        and r["outcome"].get("verified") is False
+        for r in audit_records
+    )
+
+
+def test_condition_c_verifies_valid_source_hash_and_records_in_trace(
+    small_dd_image: Path,
+    evidence_dir: Path,
+    audit_log_path: Path,
+    tmp_path: Path,
+) -> None:
+    """Valid --source-hash verifies over stdio before turn 1 and records rpc_call_id in trace."""
+    real_sha = hashlib.sha256(small_dd_image.read_bytes()).hexdigest()
+    sessions_dir = tmp_path / "sessions"
+
+    replies = [
+        {
+            "prompt_eval_count": 480,
+            "eval_count": 12,
+            "message": {
+                "content": "",
+                "tool_calls": [{"function": {"name": "hash_evidence_file", "arguments": {}}}],
+            },
+        },
+        {
+            "prompt_eval_count": 620,
+            "eval_count": 20,
+            "message": {"content": f"Hash verificado: {real_sha}", "tool_calls": []},
+        },
+    ]
+
+    doc, session_file = asyncio.run(
+        run_agent_session(
+            condition="C",
+            question="Calcula el hash de la imagen.",
+            image_path=small_dd_image,
+            case_id="CASE-VALIDHASH",
+            source_id="SRC-SMALL",
+            source_hash=f"sha256:{real_sha}",
+            evidence_root=evidence_dir,
+            audit_log_path=audit_log_path,
+            sessions_dir=sessions_dir,
+            ollama_client=OllamaClient(transport=lambda _u, _p: replies.pop(0)),
+            non_interactive=True,
+        )
+    )
+
+    assert session_file.exists()
+    assert doc["source_hash_verified"] is True
+    verify_id = doc["source_hash_verification_rpc_call_id"]
+    assert verify_id is not None and len(verify_id) > 0
+
+    audit_records = [
+        json.loads(line)
+        for line in audit_log_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert any(
+        r["rpc_call_id"] == verify_id
+        and r["tool"] == "hash_evidence_file"
+        and r["outcome"].get("verified") is True
+        for r in audit_records
+    )
+
+
 def _is_real_ollama_integration_enabled() -> bool:
     return (
         os.environ.get("FORENSIC_MCP_TEST_OLLAMA") == "1"
@@ -504,6 +639,8 @@ def test_real_agent_condition_c_stdio_and_audit_traceability(
     )
 
     assert session_file.exists()
+    assert doc["source_hash_verified"] is True
+    assert doc["source_hash_verification_rpc_call_id"] is not None
     # Model-variance-safe assertions: do NOT assert exact prose from 3B model
     assert len(doc["rpc_call_ids"]) >= 1
     assert len(doc["provenance_blocks"]) >= 1
@@ -517,5 +654,6 @@ def test_real_agent_condition_c_stdio_and_audit_traceability(
         if line.strip()
     ]
     logged_ids = {r["rpc_call_id"] for r in audit_records}
+    assert doc["source_hash_verification_rpc_call_id"] in logged_ids
     for rpc_id in doc["rpc_call_ids"]:
         assert rpc_id in logged_ids

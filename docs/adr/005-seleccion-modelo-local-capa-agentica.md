@@ -105,18 +105,18 @@ validación semántica de parámetros en el servidor MCP: un inodo inexistente o
 fuera del rango de la partición debe producir un error estructurado, y no una
 consulta ejecutada sobre el artefacto equivocado.
 
-## Nota de corrección (2026-11-30) — Re-evaluación con firmas reales del servidor
+## Reconciliación con firmas reales del servidor (2026-11-30)
 
-La evaluación original de 2026-11-13 utilizó esquemas simplificados escritos a
-mano en `scripts/mini-benchmark.py` que no coincidían exactamente con las
-firmas reales de `src/forensic_mcp/server.py` (cuatro herramientas registradas,
-`dir_inode: str`, `inode: str`, `start_time_utc`/`end_time_utc`, `expected_hash`
-sin descripción de parámetro y ausencia de RF4/RF5).
+Esta sección reconcilia el registro histórico de 2026-11-13 (que se conserva
+intacto arriba como acta de la decisión inicial) con la primera medición
+realizada sobre las firmas reales registradas en `src/forensic_mcp/server.py`.
+
+### Procedimiento, resultados vigentes y ubicación de datos brutos
 
 El 2026-11-30 se reescribió `scripts/mini-benchmark.py` para descubrir las
-cuatro herramientas en tiempo de ejecución vía MCP `stdio` (`list_tools()`),
-aplicar exactamente la misma proyección compacta que el agente
-(`project_tools_for_ollama(bind_session_constants=True)`, vinculando en el
+cuatro herramientas reales en tiempo de ejecución vía MCP `stdio`
+(`list_tools()`), proyectarlas con exactamente la misma función que el agente
+(`project_tools_for_ollama(bind_session_constants=True)`, inyectando en el
 harness `image_path`, `file_path`, `case_id`, `source_id`, `source_hash` y
 `partition_offset`) e incluir el prompt de sistema versionado
 (`agent/prompts/system_es.md`), con `temperature=0`, `seed=42`, `num_ctx=2048`
@@ -127,26 +127,86 @@ y `n=3` repeticiones sobre las cinco preguntas originales:
 | llama3.2:3b | 15/15 | 10/15 | 1,00 | 0,28 | 3,27 | 15 |
 | qwen2.5:3b | 9/15 | 6/15 | 1,80 | 0,41 | 6,65 | 15 |
 
-### Hallazgos de la re-evaluación
+Consumo de contexto medido en cada consulta inicial: `1001–1023` tokens
+(`~50 %` de `num_ctx=2048`).
 
-- **La decisión se mantiene:** `llama3.2:3b` conserva una ventaja clara sobre
-  `qwen2.5:3b` tanto en selección de herramienta (`15/15` frente a `9/15`) como
-  en validez de argumentos (`10/15` frente a `6/15`) y latencia media (`1,00 s`
-  frente a `1,80 s`).
-- **Degradación medible con esquemas reales sin descripciones por parámetro:**
-  - En `Q1_hash`, `llama3.2:3b` eligió `hash_evidence_file` 3/3 veces pero
-    fabricó un `expected_hash` sintético (`MD5:1234...`) en las tres corridas al
-    carecer el parámetro de descripción en el esquema Pydantic; el servidor
-    rechaza ese valor con error estructurado `INVALID_INPUT`, confirmando que la
-    frontera real de seguridad reside en la validación del servidor y no en el
-    prompt.
-  - En `Q4_tl_prefix`, `llama3.2:3b` acertó 1/3 veces y emitió `path_prefix: ""`
-    en 2/3 corridas pese a `temperature=0` y `seed=42`, evidenciando varianza
-    residual en inferencia GPU de un modelo 3B.
-  - En `Q2_root`, `llama3.2:3b` acertó 3/3 veces (raíz implícita), mientras que
-    `qwen2.5:3b` fabricó `dir_inode: "root"` en 3/3 corridas y omitió la llamada
-    de herramienta en `Q1_hash` (0/3) y `Q4_tl_prefix` (0/3).
-- **Consumo de contexto medido:** cada consulta inicial con prompt de sistema y
-  las cuatro herramientas proyectadas consumió entre `1001` y `1023` tokens
-  (`~50 %` de `num_ctx=2048`), dejando margen operativo de ~1000 tokens para el
-  resultado truncado de la herramienta y la salida del modelo.
+Los resultados brutos se generan localmente en `bench_raw.json` y
+`bench_raw.csv` en la raíz del repositorio y **no están versionados** (excluidos
+en `.gitignore`). La tabla y los ficheros brutos se regeneran con:
+
+```bash
+source .venv/bin/activate && PYTHONPATH=src:. python3 scripts/mini-benchmark.py --models llama3.2:3b qwen2.5:3b --runs 3
+```
+
+### Encuadre metodológico (no comparabilidad con la tabla original)
+
+- **No existe regresión de `15/15` a `10/15`:** la evaluación original de
+  2026-11-13 medía una tarea distinta con esquemas simplificados escritos a mano
+  que no coincidían con las firmas del servidor. Esta es la **primera medición
+  válida** sobre el servidor real, no una repetición con peor resultado.
+- **Tres cambios simultáneos en la dificultad:** las firmas reales (sin
+  descripciones por parámetro en Pydantic) hacen la tarea más difícil; la
+  inyección de constantes de sesión en el harness la hace más fácil; y la
+  inclusión de `agent/prompts/system_es.md` altera el comportamiento medido.
+  Al haber cambiado los tres factores a la vez, **los números nuevos no son
+  comparables con los originales en ninguna dirección**.
+- **Nivel absoluto vigente para la memoria:** el nivel absoluto es inferior al
+  estimado inicialmente; **la memoria debe citar `10/15` argumentos válidos para
+  `llama3.2:3b`, nunca `15/15`**.
+
+### Decisión vigente y conclusiones originales retiradas
+
+- **La decisión de adoptar `llama3.2:3b` se mantiene:** supera a `qwen2.5:3b` en
+  herramienta correcta (`15/15` frente a `9/15`, margen amplio), en argumentos
+  válidos (`10/15` frente a `6/15`, margen menor pero favorable) y en latencia
+  media (`1,00 s` frente a `1,80 s`).
+- **Retirada explícita de la afirmación sobre dispersión y RNF2:** se retira la
+  frase original «*la dispersión observada en el modelo adoptado (0,29 s a
+  1,38 s) es estrecha, lo que respalda el comportamiento determinista exigido
+  por el RNF2*». El máximo medido pasó a **`3,27 s`** y se observó varianza
+  semántica en argumentos; **esta frase no puede citarse en la memoria**.
+- **Latencia revisada:** queda superada la estimación original «*Con una
+  latencia media de 0,7 s por llamada, el tiempo de modelo de las 93 llamadas
+  estimadas por condición se sitúa en torno a 65 segundos*» (con `1,00 s` de
+  media, 93 llamadas se sitúan en torno a `93 s`).
+
+### Definición de argumento válido y descomposición de los 5 fallos (`llama3.2:3b`)
+
+En `scripts/mini-benchmark.py`, una llamada cuenta como **argumento válido**
+solo si selecciona la herramienta correcta, emite un objeto JSON parseable y
+satisface el validador semántico de su pregunta:
+- `Q1_hash` (`hash_evidence_file`): `expected_hash` ausente o vacío (sin hash
+  inventado).
+- `Q2_root` (`list_directory`): `dir_inode` ausente o vacío (raíz implícita).
+- `Q3_meta` (`get_file_metadata`): `inode` de tipo `str` igual a `"35"`.
+- `Q4_tl_prefix` (`build_timeline`): `path_prefix` de tipo `str` que contenga
+  `/Documents and Settings/Mr. Evil`.
+- `Q5_tl_range` (`build_timeline`): `start_time_utc` y `end_time_utc` ambos
+  `str` no vacíos.
+
+**Descomposición exacta de los 5 argumentos inválidos de `llama3.2:3b` (`10/15`):**
+- **3/3 en `Q1_hash`:** `expected_hash` sintético fabricado
+  (`'MD5:1234567890abcdef,SHA-256:...'`).
+- **2/3 en `Q4_tl_prefix`:** `path_prefix` vacío (`""`) en las repeticiones 2
+  y 3 (acierto en la repetición 1).
+- Las tres preguntas restantes obtuvieron `3/3` válidos (`Q2_root`, `Q3_meta` y
+  `Q5_tl_range`). En contraste, `qwen2.5:3b` omitió la llamada en `Q1_hash`
+  (`0/3`) y `Q4_tl_prefix` (`0/3`), y fabricó `dir_inode: "root"` en `Q2_root`
+  (`0/3`).
+
+### Encuadre del RNF2 y validación empírica en el modelo adoptado
+
+- **Encuadre del RNF2:** el determinismo es propiedad del servidor MCP y de sus
+  herramientas, demostrada en la suite por
+  `test_real_image_build_timeline_determinism`. La generación de argumentos por
+  el modelo **no es determinista** (`path_prefix: ""` en 2 de 3 ejecuciones con
+  `temperature=0` y `seed=42`). La reproducibilidad del análisis queda
+  garantizada por la traza de sesión (`agent/sessions/*.json` enlazada vía
+  `rpc_call_id` con `audit.jsonl`), que fija los argumentos efectivamente
+  usados, y por la puerta humana (`s/n`) registrada en `decisions.jsonl`.
+- **Validación empírica de la fabricación:** `llama3.2:3b` propuso un
+  `expected_hash` sintético en `3/3` ejecuciones de `Q1_hash` y el servidor lo
+  rechazó con error estructurado `INVALID_INPUT`. Esto valida empíricamente
+  sobre el **modelo adoptado** la «Consecuencia derivada para el diseño del
+  servidor» que la ADR original atribuía solo al modelo rechazado
+  (`qwen2.5:3b`).
