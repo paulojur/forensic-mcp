@@ -18,11 +18,15 @@ from forensic_mcp.agent import (
     OllamaClient,
     SourceHashVerificationError,
     build_model_messages,
+    default_terminal_approval,
+    guard_completeness_claim,
     handle_condition_a,
     load_system_prompt,
     parse_tool_calls,
     prepare_tool_result_for_model,
     run_agent_session,
+    sanitize_proposal_text,
+    validate_backtick_fidelity,
     validate_loopback_ollama_url,
 )
 from forensic_mcp.mcp_client import ToolCallOutcome, ToolDescriptor
@@ -460,13 +464,285 @@ def test_agent_refuses_writing_inside_evidence_root_or_web(tmp_path: Path) -> No
 
 
 def test_versioned_system_prompt_contains_mandatory_rules() -> None:
-    """System prompt is loaded from versioned file and injects runtime tools cleanly."""
+    """System prompt is loaded from versioned file, requires backticks, and never leaks 's/n'."""
     rendered = load_system_prompt(_sample_tools())
     assert "NO autónomo" in rendered
     assert "hash_evidence_file" in rendered
     assert "build_timeline" in rendered
     assert "rpc_call_id" in rendered
-    assert "s/n" in rendered
+    assert "backticks" in rendered
+    assert "aprobación" in rendered.lower()
+    assert "s/n" not in rendered.lower()
+
+
+def _make_list_directory_outcome(entries: list[dict[str, Any]], total_entries: int) -> ToolCallOutcome:
+    prov = _sample_provenance("call-list-001", "offset:63:root:paged[0:100]")
+    return ToolCallOutcome(
+        tool_name="list_directory",
+        arguments={"limit": 100, "offset": 0},
+        status="ok",
+        payload={
+            "provenance": prov,
+            "listing": {
+                "dir_inode": None,
+                "partition_offset": 63,
+                "total_entries": total_entries,
+                "offset": 0,
+                "limit": 100,
+                "has_more": False,
+                "next_offset": None,
+                "entries": entries,
+            },
+        },
+        provenance=prov,
+        rpc_call_id="call-list-001",
+    )
+
+
+def _list_directory_tool() -> list[ToolDescriptor]:
+    return [
+        ToolDescriptor(
+            name="list_directory",
+            description="List directory contents.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "image_path": {"type": "string"},
+                    "case_id": {"type": "string"},
+                    "source_id": {"type": "string"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["image_path", "case_id", "source_id"],
+            },
+        )
+    ]
+
+
+def test_truncated_result_completeness_guard_and_terminal_banner(tmp_path: Path) -> None:
+    """Truncated result + completeness marker triggers guard, rewrites text, sets grounded=False, and shows banner."""
+    image_path = tmp_path / "ev" / "img.dd"
+    image_path.parent.mkdir()
+    image_path.write_bytes(b"\x00" * 64)
+
+    entries = [
+        {"file_type": "regular_file", "is_deleted": False, "inode": str(i), "name": f"FILE{i}.TXT"}
+        for i in range(46)
+    ]
+    outcome = _make_list_directory_outcome(entries, total_entries=46)
+
+    replies = [
+        {
+            "prompt_eval_count": 480,
+            "eval_count": 12,
+            "message": {"content": "", "tool_calls": [{"function": {"name": "list_directory", "arguments": {}}}]},
+        },
+        {
+            "prompt_eval_count": 720,
+            "eval_count": 30,
+            "message": {
+                "content": "La lista de contenido del directorio raíz es la siguiente:\n- `FILE0.TXT`",
+                "tool_calls": [],
+            },
+        },
+    ]
+
+    doc, _ = asyncio.run(
+        run_agent_session(
+            condition="C",
+            question="Lista el contenido del directorio raíz.",
+            image_path=image_path,
+            case_id="CASE-SIM",
+            source_id="SRC-SIM",
+            evidence_root=image_path.parent,
+            sessions_dir=tmp_path / "sessions",
+            ollama_client=OllamaClient(transport=lambda _u, _p: replies.pop(0)),
+            mcp_client=_MockMCPClient(_list_directory_tool(), [outcome]),
+            non_interactive=True,
+        )
+    )
+
+    assert doc["completeness_claim_guarded"] is True
+    assert "la siguiente" in doc["completeness_markers_matched"]
+    assert "Se muestran 10 de 46 entradas:" in doc["final_proposal"]
+    assert doc["grounded"] is False
+    assert doc["human_verdict"] == "bloqueado_completitud"
+
+    # Terminal approval screen prints exact truncation banner before proposal and asks extra confirmation
+    out_buf = io.StringIO()
+    answers = iter(["s", "n", ""])  # says s first, then declines partial-view confirmation -> descartado
+    verdict, _note = default_terminal_approval(
+        doc["final_proposal"],
+        doc["provenance_blocks"],
+        input_fn=lambda _prompt: next(answers),
+        output_stream=out_buf,
+        truncation_info=doc["truncation_info"],
+        completeness_guarded=True,
+    )
+    rendered_screen = out_buf.getvalue()
+    assert "[!] Resultado truncado: se muestran 10 de 46 entradas." in rendered_screen
+    assert rendered_screen.index("[!] Resultado truncado:") < rendered_screen.index(doc["final_proposal"])
+    assert verdict == "descartado"
+
+
+def test_backtick_fidelity_blocks_corrupted_filename(tmp_path: Path) -> None:
+    """Backticked filename absent from tool output ('ntlldr' vs 'ntldr') blocks approval and sets grounded=False."""
+    image_path = tmp_path / "ev" / "img.dd"
+    image_path.parent.mkdir()
+    image_path.write_bytes(b"\x00" * 64)
+    decisions_log = tmp_path / "decisions" / "decisions.jsonl"
+
+    entries = [
+        {"file_type": "regular_file", "is_deleted": False, "inode": "3662-128-3", "name": "ntldr"},
+        {"file_type": "regular_file", "is_deleted": False, "inode": "128-128-3", "name": "DETLOG.TXT"},
+    ]
+    outcome = _make_list_directory_outcome(entries, total_entries=2)
+
+    replies = [
+        {
+            "prompt_eval_count": 480,
+            "eval_count": 12,
+            "message": {"content": "", "tool_calls": [{"function": {"name": "list_directory", "arguments": {}}}]},
+        },
+        {
+            "prompt_eval_count": 620,
+            "eval_count": 25,
+            "message": {
+                "content": "En el directorio aparecen `DETLOG.TXT` y `ntlldr`.",
+                "tool_calls": [],
+            },
+        },
+    ]
+
+    callback_called = False
+
+    def _should_not_approve(_prop: str, _provs: list[dict[str, Any]]) -> tuple[str, str]:
+        nonlocal callback_called
+        callback_called = True
+        return "confirmado", ""
+
+    doc, _ = asyncio.run(
+        run_agent_session(
+            condition="C",
+            question="Lista el directorio raíz.",
+            image_path=image_path,
+            case_id="CASE-SIM",
+            source_id="SRC-SIM",
+            evidence_root=image_path.parent,
+            decisions_log_path=decisions_log,
+            sessions_dir=tmp_path / "sessions",
+            ollama_client=OllamaClient(transport=lambda _u, _p: replies.pop(0)),
+            mcp_client=_MockMCPClient(_list_directory_tool(), [outcome]),
+            approval_callback=_should_not_approve,  # type: ignore[arg-type]
+        )
+    )
+
+    assert doc["fidelity_violations"] == ["ntlldr"]
+    assert doc["grounded"] is False
+    assert doc["human_verdict"] == "bloqueado_fidelidad"
+    assert callback_called is False
+    assert not decisions_log.exists()
+
+
+def test_backtick_fidelity_approves_literal_match(tmp_path: Path) -> None:
+    """Backticked filenames matching tool output verbatim pass fidelity check and allow approval."""
+    image_path = tmp_path / "ev" / "img.dd"
+    image_path.parent.mkdir()
+    image_path.write_bytes(b"\x00" * 64)
+    decisions_log = tmp_path / "decisions" / "decisions.jsonl"
+
+    entries = [
+        {"file_type": "regular_file", "is_deleted": False, "inode": "3662-128-3", "name": "ntldr"},
+        {"file_type": "regular_file", "is_deleted": False, "inode": "128-128-3", "name": "DETLOG.TXT"},
+    ]
+    outcome = _make_list_directory_outcome(entries, total_entries=2)
+
+    replies = [
+        {
+            "prompt_eval_count": 480,
+            "eval_count": 12,
+            "message": {"content": "", "tool_calls": [{"function": {"name": "list_directory", "arguments": {}}}]},
+        },
+        {
+            "prompt_eval_count": 620,
+            "eval_count": 25,
+            "message": {
+                "content": "En el directorio aparecen `DETLOG.TXT` y `ntldr`.",
+                "tool_calls": [],
+            },
+        },
+    ]
+
+    doc, _ = asyncio.run(
+        run_agent_session(
+            condition="C",
+            question="Lista el directorio raíz.",
+            image_path=image_path,
+            case_id="CASE-SIM",
+            source_id="SRC-SIM",
+            evidence_root=image_path.parent,
+            decisions_log_path=decisions_log,
+            sessions_dir=tmp_path / "sessions",
+            ollama_client=OllamaClient(transport=lambda _u, _p: replies.pop(0)),
+            mcp_client=_MockMCPClient(_list_directory_tool(), [outcome]),
+            approval_callback=lambda _p, _pr: ("confirmado", "Literal verificado"),
+        )
+    )
+
+    assert doc["fidelity_violations"] == []
+    assert doc["completeness_claim_guarded"] is False
+    assert doc["grounded"] is True
+    assert doc["human_verdict"] == "confirmado"
+    assert doc["decision_record"] is not None
+
+
+def test_final_proposal_strips_sn_prefix(tmp_path: Path) -> None:
+    """Prompt-echo prefix 's/n\\n\\n' is stripped from final_proposal before review and trace storage."""
+    assert sanitize_proposal_text("s/n\n\nResultado limpio") == "Resultado limpio"
+    assert sanitize_proposal_text("(S/N): Resultado limpio") == "Resultado limpio"
+
+    image_path = tmp_path / "ev" / "img.dd"
+    image_path.parent.mkdir()
+    image_path.write_bytes(b"\x00" * 64)
+
+    entries = [
+        {"file_type": "regular_file", "is_deleted": False, "inode": "3662-128-3", "name": "ntldr"},
+    ]
+    outcome = _make_list_directory_outcome(entries, total_entries=1)
+
+    replies = [
+        {
+            "prompt_eval_count": 480,
+            "eval_count": 12,
+            "message": {"content": "", "tool_calls": [{"function": {"name": "list_directory", "arguments": {}}}]},
+        },
+        {
+            "prompt_eval_count": 600,
+            "eval_count": 20,
+            "message": {
+                "content": "s/n\n\nSe muestra 1 entrada: `ntldr`.",
+                "tool_calls": [],
+            },
+        },
+    ]
+
+    doc, _ = asyncio.run(
+        run_agent_session(
+            condition="C",
+            question="Lista el directorio raíz.",
+            image_path=image_path,
+            case_id="CASE-SIM",
+            source_id="SRC-SIM",
+            evidence_root=image_path.parent,
+            sessions_dir=tmp_path / "sessions",
+            ollama_client=OllamaClient(transport=lambda _u, _p: replies.pop(0)),
+            mcp_client=_MockMCPClient(_list_directory_tool(), [outcome]),
+            non_interactive=True,
+        )
+    )
+
+    assert not doc["final_proposal"].lower().startswith("s/n")
+    assert doc["final_proposal"] == "Se muestra 1 entrada: `ntldr`."
+    assert doc["grounded"] is True
 
 
 def test_condition_c_aborts_before_turn_1_on_fake_source_hash(

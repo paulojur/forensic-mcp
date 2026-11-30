@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -513,16 +514,142 @@ def format_provenance_block(provenance_blocks: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+COMPLETENESS_MARKERS: tuple[str, ...] = (
+    "la siguiente",
+    "completo",
+    "todas",
+    "todo el contenido",
+    "lista completa",
+)
+
+_PROMPT_LEAK_PREFIX_RE = re.compile(
+    r"^(?:\s*(?:[\(\[]?\s*s\s*/\s*n\s*[\)\]]?)\s*[:\-–—]?\s*)+",
+    re.IGNORECASE,
+)
+_FENCED_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
+_INLINE_BACKTICK_RE = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
+
+
+def sanitize_proposal_text(text: str) -> str:
+    """Remove leading prompt-echo artifacts (e.g. 's/n\\n\\n') from model proposals."""
+    cleaned = _PROMPT_LEAK_PREFIX_RE.sub("", text or "")
+    return cleaned.strip()
+
+
+def extract_last_truncation_info(
+    tool_history: list[tuple[int, ToolCallOutcome, dict[str, Any]]],
+) -> dict[str, Any] | None:
+    """Return truncation metadata from the latest tool result if it was truncated."""
+    if not tool_history:
+        return None
+    _tid, outcome, model_view = tool_history[-1]
+    if outcome.status != "ok" or not isinstance(model_view, dict):
+        return None
+    if model_view.get("truncated") is True:
+        return {
+            "truncated": True,
+            "shown": int(model_view.get("shown", 0)),
+            "total": int(model_view.get("total", 0)),
+            "tool": outcome.tool_name,
+        }
+    return None
+
+
+def guard_completeness_claim(
+    proposal: str,
+    truncation_info: dict[str, Any] | None,
+) -> tuple[str, bool, list[str]]:
+    """Detect and guard completeness claims over truncated tool results.
+
+    When the latest tool result has truncated=True and the proposal contains any
+    completeness marker, rewrites the framing to explicitly state
+    'Se muestran N de M entradas:' and flags completeness_claim_guarded=True.
+    """
+    if not truncation_info or truncation_info.get("truncated") is not True:
+        return proposal, False, []
+
+    matched: list[str] = []
+    for marker in COMPLETENESS_MARKERS:
+        if re.search(rf"\b{re.escape(marker)}\b", proposal, re.IGNORECASE):
+            matched.append(marker)
+
+    if not matched:
+        return proposal, False, []
+
+    shown = truncation_info["shown"]
+    total = truncation_info["total"]
+    header = f"Se muestran {shown} de {total} entradas:"
+
+    rewritten = proposal
+    # Neutralize 'es la siguiente:' / 'la siguiente:' phrases if present
+    rewritten = re.sub(
+        r"\bes\s+la\s+siguiente\b\s*:?",
+        f"es parcial ({header.rstrip(':')})",
+        rewritten,
+        flags=re.IGNORECASE,
+    )
+    if header not in rewritten:
+        rewritten = f"{header}\n\n{rewritten}"
+    return rewritten, True, matched
+
+
+def extract_backtick_spans(text: str) -> list[str]:
+    """Extract inline backtick-delimited literal tokens from a proposal."""
+    without_fences = _FENCED_BLOCK_RE.sub("", text or "")
+    return [m.group(1).strip() for m in _INLINE_BACKTICK_RE.finditer(without_fences) if m.group(1).strip()]
+
+
+def validate_backtick_fidelity(
+    proposal: str,
+    tool_history: list[tuple[int, ToolCallOutcome, dict[str, Any]]],
+) -> list[str]:
+    """Verify every backticked literal in proposal appears verbatim in the session's tool results."""
+    spans = extract_backtick_spans(proposal)
+    if not spans:
+        return []
+
+    corpus_parts: list[str] = []
+    for _tid, outcome, model_view in tool_history:
+        if outcome.status == "ok":
+            corpus_parts.append(json.dumps(outcome.payload, ensure_ascii=False))
+            corpus_parts.append(json.dumps(model_view, ensure_ascii=False))
+    corpus = "\n".join(corpus_parts)
+
+    violations: list[str] = []
+    seen: set[str] = set()
+    for token in spans:
+        if token in seen:
+            continue
+        seen.add(token)
+        if token not in corpus:
+            violations.append(token)
+    return violations
+
+
 def default_terminal_approval(
     proposal: str,
     provenance_blocks: list[dict[str, Any]],
     *,
     input_fn: Callable[[str], str] = input,
     output_stream: Any = None,
+    truncation_info: dict[str, Any] | None = None,
+    completeness_guarded: bool = False,
 ) -> tuple[Literal["confirmado", "descartado"], str]:
     """Prompt analyst in terminal for s/n approval before concluding a critical transition."""
     out = output_stream or sys.stdout
     print("\n--- PROPUESTA DEL AGENTE (PENDIENTE DE APROBACIÓN HUMANA) ---", file=out)
+    if truncation_info and truncation_info.get("truncated") is True:
+        print(
+            f"[!] Resultado truncado: se muestran {truncation_info['shown']} "
+            f"de {truncation_info['total']} entradas.",
+            file=out,
+        )
+    if completeness_guarded:
+        print(
+            "[!] Guarda de completitud activada: la propuesta original contenía "
+            "marcadores de completitud sobre un resultado truncado.",
+            file=out,
+        )
     print(proposal, file=out)
     print("\n" + format_provenance_block(provenance_blocks), file=out)
     print("------------------------------------------------------------", file=out)
@@ -530,7 +657,15 @@ def default_terminal_approval(
     while True:
         answer = input_fn("¿Aprobar esta propuesta? [s/n]: ").strip().lower()
         if answer in ("s", "si", "sí"):
-            decision: Literal["confirmado", "descartado"] = "confirmado"
+            if completeness_guarded:
+                extra = input_fn(
+                    "Confirmación adicional requerida por resultado truncado: "
+                    "¿confirma que acepta esta vista parcial? [s/n]: "
+                ).strip().lower()
+                if extra not in ("s", "si", "sí"):
+                    decision: Literal["confirmado", "descartado"] = "descartado"
+                    break
+            decision = "confirmado"
             break
         if answer in ("n", "no"):
             decision = "descartado"
@@ -817,19 +952,31 @@ async def run_agent_session(
         if image_path is None:
             raise ValueError("Condition C requires --image to connect to the forensic MCP server.")
         if mcp_client is not None:
-            proposal, grounded, had_empty, tool_errors = await _run_loop(mcp_client)
+            proposal, has_tool_evidence, had_empty, tool_errors = await _run_loop(mcp_client)
         else:
             async with ForensicMCPStdioClient(
                 evidence_root=resolved_root,
                 audit_log_path=audit_log_path,
             ) as stdio_mcp:
-                proposal, grounded, had_empty, tool_errors = await _run_loop(stdio_mcp)
+                proposal, has_tool_evidence, had_empty, tool_errors = await _run_loop(stdio_mcp)
     else:
-        proposal, grounded, had_empty, tool_errors = await _run_loop(None)
+        proposal, has_tool_evidence, had_empty, tool_errors = await _run_loop(None)
+
+    # Strip prompt-echo prefix artifacts (e.g. 's/n\n\n') from final proposal
+    raw_proposal = proposal
+    proposal = sanitize_proposal_text(proposal)
+    if turns and turns[-1].get("role") == "assistant" and proposal != raw_proposal:
+        turns[-1]["raw_model_content"] = raw_proposal
+        turns[-1]["content"] = proposal
+
+    last_truncation_info = extract_last_truncation_info(tool_history) if condition == "C" else None
+    completeness_claim_guarded = False
+    completeness_markers_matched: list[str] = []
+    fidelity_violations: list[str] = []
 
     # Hard Rule 1 enforcement in code (Condition C): never accept an unbacked claim
     unbacked_claim_blocked = False
-    if condition == "C" and not grounded:
+    if condition == "C" and not has_tool_evidence:
         unbacked_claim_blocked = True
         if tool_errors:
             err_summary = "; ".join(tool_errors)
@@ -843,21 +990,53 @@ async def run_agent_session(
                 "invocar ninguna herramienta MCP. No se acepta ninguna afirmación sobre la "
                 "evidencia sin resultado de herramienta verificable."
             )
-    elif condition == "C" and had_empty and len(tool_history) == 1:
-        # Ensure empty result is explicitly tagged for negative-evidence traceability
-        proposal = (
-            f"{proposal}\n[Nota de trazabilidad del harness: la consulta devolvió 0 resultados "
-            f"(prueba negativa); rpc_call_id={all_rpc_call_ids[-1] if all_rpc_call_ids else None}.]"
+    elif condition == "C":
+        # Guard 2: deterministic completeness check over truncated results
+        proposal, completeness_claim_guarded, completeness_markers_matched = (
+            guard_completeness_claim(proposal, last_truncation_info)
         )
+        # Guard 3: literal backtick fidelity check against turn tool outputs
+        fidelity_violations = validate_backtick_fidelity(proposal, tool_history)
 
-    # Human-in-the-loop gate (symmetric across B and C — D4)
+        if had_empty and len(tool_history) == 1:
+            proposal = (
+                f"{proposal}\n[Nota de trazabilidad del harness: la consulta devolvió 0 resultados "
+                f"(prueba negativa); rpc_call_id={all_rpc_call_ids[-1] if all_rpc_call_ids else None}.]"
+            )
+
+    # Strict grounded definition: requires valid tool evidence, no completeness guard, no fidelity violation
+    grounded = bool(
+        has_tool_evidence
+        and not completeness_claim_guarded
+        and len(fidelity_violations) == 0
+    )
+
+    # Human-in-the-loop gate (symmetric across B and C — D4), with fidelity & completeness blocks
     decision_record: dict[str, Any] | None = None
-    if non_interactive:
-        human_verdict: str = "auto"
+    if fidelity_violations:
+        human_verdict: str = "bloqueado_fidelidad"
+        analyst_note = ""
+        print(
+            "[BLOQUEO DE FIDELIDAD] Aprobación bloqueada: los siguientes literales entre "
+            f"backticks no existen en el resultado de la herramienta: {', '.join(fidelity_violations)}",
+            file=sys.stderr,
+        )
+    elif non_interactive:
+        if completeness_claim_guarded:
+            human_verdict = "bloqueado_completitud"
+        else:
+            human_verdict = "auto"
         analyst_note = ""
     else:
-        cb = approval_callback or default_terminal_approval
-        human_verdict, analyst_note = cb(proposal, provenance_blocks)
+        if approval_callback is not None:
+            human_verdict, analyst_note = approval_callback(proposal, provenance_blocks)
+        else:
+            human_verdict, analyst_note = default_terminal_approval(
+                proposal,
+                provenance_blocks,
+                truncation_info=last_truncation_info,
+                completeness_guarded=completeness_claim_guarded,
+            )
         if decisions_log_path is not None:
             anchor_rpc = all_rpc_call_ids[-1] if all_rpc_call_ids else None
             decision_record = append_decision_record(
@@ -890,6 +1069,10 @@ async def run_agent_session(
         "human_verdict": human_verdict,
         "grounded": grounded,
         "unbacked_claim_blocked": unbacked_claim_blocked,
+        "completeness_claim_guarded": completeness_claim_guarded,
+        "completeness_markers_matched": completeness_markers_matched,
+        "fidelity_violations": fidelity_violations,
+        "truncation_info": last_truncation_info,
         "had_empty_result": had_empty,
         "source_hash_verified": source_hash_verified,
         "source_hash_verification_rpc_call_id": source_hash_verification_rpc_call_id,

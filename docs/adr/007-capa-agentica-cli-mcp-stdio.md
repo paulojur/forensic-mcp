@@ -63,6 +63,21 @@ El prompt de sistema reside en [agent/prompts/system_es.md](../../agent/prompts/
 
 **Asimetría declarada entre Condición B y Condición C:** en Condición B no existen herramientas MCP, por lo que `--source-hash` no es verificable; sin embargo, la Condición B tampoco emite aserciones de procedencia respaldadas por herramientas sobre la imagen, de modo que esta verificación previa no sesga la comparación experimental entre B y C.
 
+### 10. Verificación de fidelidad del dictamen
+**Evidencia empírica de la primera ejecución real:** la sesión piloto `C-20261130T190140Z` demostró un principio fundamental de la arquitectura: **la procedencia garantiza rastreabilidad hasta la llamada de herramienta, pero no garantiza la veracidad ni la fidelidad literal del texto generado por el modelo**. Pese a contar con los seis campos de procedencia completos y correlacionados 1:1 con `audit.jsonl`, `llama3.2:3b` produjo dos defectos que la puerta humana aprobó:
+1. Afirmó completitud («*La lista de contenido del directorio raíz de la imagen forense es la siguiente*») sobre un resultado de `list_directory` marcado explícitamente con `truncated: true`, `shown: 10`, `total: 46` y `truncation_note`.
+2. Corrompió el nombre literal de un fichero real del resultado (`ntldr` -> `ntlldr`).
+3. Además, el modelo replicó al inicio de su respuesta el token `s/n` presente en la regla 5 del prompt de sistema (`"s/n\n\n..."`), contaminando `final_proposal`.
+
+La sesión `C-20261130T190140Z` se conserva íntegra en `agent/sessions/` como evidencia del hallazgo y queda marcada explícitamente como piloto inválido para los resultados experimentales (`pilot_status: "invalid_for_results"`, `exclude_from_results: true`).
+
+**Tres guardas deterministas incorporadas en el harness:**
+1. **Aviso de truncamiento en la pantalla de aprobación humana:** cuando el último resultado de herramienta tiene `truncated: true`, el harness imprime antes de la propuesta `[!] Resultado truncado: se muestran N de M entradas.`. Comunicar el truncamiento al analista es responsabilidad del harness, no del modelo.
+2. **Guarda determinista de completitud (`completeness_claim_guarded`):** si el último resultado tiene `truncated: true` y la propuesta contiene marcadores de completitud (`la siguiente`, `completo`, `todas`, `todo el contenido`, `lista completa`), el harness marca `completeness_claim_guarded: true`, reescribe el encabezado a `Se muestran N de M entradas:`, impide la aprobación automática (`bloqueado_completitud` en modo no interactivo) y exige confirmación explícita adicional en terminal.
+3. **Validador de fidelidad por backticks (`fidelity_violations`) y saneado de prefijos:** `agent/prompts/system_es.md` elimina el token `s/n` y exige rodear con backticks cada nombre de fichero, ruta, inodo o hash citado; `sanitize_proposal_text` elimina cualquier eco residual de `s/n` en `final_proposal`; y `validate_backtick_fidelity` comprueba que cada literal entre backticks aparezca carácter a carácter en la salida de la herramienta del turno. Si alguno falta (como `ntlldr`), se bloquea la aprobación (`human_verdict: "bloqueado_fidelidad"`) y se listan los literales fallidos. Finalmente, `grounded` en la traza solo vale `true` si hubo respaldo de herramienta, no se activó la guarda de completitud y `fidelity_violations` está vacía.
+
+**Limitación restante declarada:** el validador de fidelidad únicamente detecta literales que el modelo encierre entre backticks. Si el modelo de 3B omite los backticks al citar un nombre y lo altera en prosa libre, la verificación automática de cadenas no lo atrapa y la detección sigue dependiendo de la revisión del analista humano.
+
 ## Limitaciones conocidas del modelo local y encuadre del RNF2
 
 La re-evaluación documentada en la sección «Reconciliación con firmas reales del servidor (2026-11-30)» de la [ADR-005](005-seleccion-modelo-local-capa-agentica.md) sobre las firmas reales de `list_tools()` evidenció dos límites operativos de `llama3.2:3b` (`15/15` en herramienta correcta, `10/15` en argumentos válidos, media `1,00 s`, dispersión `0,28–3,27 s`):

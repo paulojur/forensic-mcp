@@ -186,6 +186,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.non_interactive:
+        tinfo = session_doc.get("truncation_info")
+        if isinstance(tinfo, dict) and tinfo.get("truncated") is True:
+            print(
+                f"[!] Resultado truncado: se muestran {tinfo['shown']} de {tinfo['total']} entradas."
+            )
         print(session_doc["final_proposal"])
         print("\n" + format_provenance_block(session_doc["provenance_blocks"]))
 
