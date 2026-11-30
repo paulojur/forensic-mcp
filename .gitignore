@@ -33,6 +33,12 @@ web/findings.json
 decisions.jsonl
 decisions/
 
+# Sesiones y trazas del agente y salidas de benchmark (generadas localmente)
+agent/sessions/
+agent/traces/
+bench_raw.json
+bench_raw.csv
+
 # Red de seguridad para fixtures de prueba y de interfaz
 !tests/fixtures/**
 !tests/**/*.dd

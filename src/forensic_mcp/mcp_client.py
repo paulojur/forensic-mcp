@@ -19,7 +19,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 SESSION_BOUND_PARAMS: frozenset[str] = frozenset(
-    {"image_path", "file_path", "case_id", "source_id", "source_hash"}
+    {"image_path", "file_path", "case_id", "source_id", "source_hash", "partition_offset"}
 )
 
 
@@ -121,14 +121,29 @@ def inject_session_constants(
     case_id: str,
     source_id: str,
     source_hash: str | None = None,
+    partition_offset: int | None = None,
 ) -> dict[str, Any]:
     """Bind session-level constants onto model-supplied arguments using the tool's runtime schema.
 
     Session constants always take precedence over any value the model might attempt to pass,
-    preventing path fabrication or scope escape from the active evidence image.
+    preventing path fabrication, partition_offset guessing, or scope escape from the active image.
+    Optional parameters emitted as empty/null sentinels ("", "null", None) by small LLMs
+    are omitted so the server applies its defaults; non-empty invalid values are never
+    rewritten and remain validated by the server.
     """
     props = (raw_schema or {}).get("properties") or {}
-    merged = dict(model_args)
+    required = set((raw_schema or {}).get("required") or [])
+
+    merged: dict[str, Any] = {}
+    for key, val in model_args.items():
+        if key in SESSION_BOUND_PARAMS:
+            continue
+        if key not in required:
+            if val is None:
+                continue
+            if isinstance(val, str) and val.strip().lower() in ("", "null", "none"):
+                continue
+        merged[key] = val
 
     if "image_path" in props:
         merged["image_path"] = image_path
@@ -140,6 +155,8 @@ def inject_session_constants(
         merged["source_id"] = source_id
     if "source_hash" in props and source_hash is not None:
         merged["source_hash"] = source_hash
+    if "partition_offset" in props and partition_offset is not None:
+        merged["partition_offset"] = partition_offset
 
     return merged
 

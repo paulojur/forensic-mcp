@@ -1,0 +1,521 @@
+"""Unit and integration tests for the forensic CLI agent harness (v0.5.0)."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import os
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from forensic_mcp.agent import (
+    DEFAULT_NUM_CTX,
+    OllamaClient,
+    build_model_messages,
+    handle_condition_a,
+    load_system_prompt,
+    parse_tool_calls,
+    prepare_tool_result_for_model,
+    run_agent_session,
+    validate_loopback_ollama_url,
+)
+from forensic_mcp.mcp_client import ToolCallOutcome, ToolDescriptor
+from scripts.agent import main as agent_cli_main
+from scripts.verify_decisions_chain import verify_chain
+
+_ENV_IMAGE = os.environ.get("FORENSIC_MCP_TEST_IMAGE")
+REAL_IMAGE_PATH = Path(_ENV_IMAGE) if _ENV_IMAGE else None
+REAL_SHA256 = "65e2002fed0b286f49541c7e97dcec0dda913d51a063ceeed86782bdacda2312"
+SAMPLE_HASH = f"sha256:{'b' * 64}"
+
+
+def _sample_provenance(rpc_call_id: str = "call-sim-001", inodo_ruta: str = "offset:63:inode:128:DETLOG.TXT") -> dict[str, Any]:
+    return {
+        "case_id": "CASE-SIM",
+        "source_id": "SRC-SIM",
+        "hash": SAMPLE_HASH,
+        "inodo_ruta": inodo_ruta,
+        "timestamp_utc": "2026-11-30T18:00:00Z",
+        "rpc_call_id": rpc_call_id,
+    }
+
+
+class _MockMCPClient:
+    """In-memory mock MCP client mirroring ForensicMCPStdioClient interface."""
+
+    def __init__(self, tools: list[ToolDescriptor], outcomes: list[ToolCallOutcome]) -> None:
+        self._tools = tools
+        self._outcomes = list(outcomes)
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def list_tools(self) -> list[ToolDescriptor]:
+        return self._tools
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> ToolCallOutcome:
+        self.calls.append((name, dict(arguments)))
+        assert self._outcomes, f"Unexpected extra MCP tool call: {name}"
+        return self._outcomes.pop(0)
+
+
+def _sample_tools() -> list[ToolDescriptor]:
+    return [
+        ToolDescriptor(
+            name="hash_evidence_file",
+            description="Compute MD5 and SHA-256 of the image.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "file_path": {"type": "string"},
+                    "case_id": {"type": "string"},
+                    "source_id": {"type": "string"},
+                },
+                "required": ["file_path", "case_id", "source_id"],
+            },
+        ),
+        ToolDescriptor(
+            name="build_timeline",
+            description="Build forensic MACB timeline.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "image_path": {"type": "string"},
+                    "case_id": {"type": "string"},
+                    "source_id": {"type": "string"},
+                    "path_prefix": {"type": "string"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["image_path", "case_id", "source_id"],
+            },
+        ),
+    ]
+
+
+def test_condition_a_exits_with_code_2_and_writes_nothing(tmp_path: Path) -> None:
+    """Condition A prints manual protocol reference, exits 2, and creates no session JSON."""
+    sessions_dir = tmp_path / "sessions"
+    buf = io.StringIO()
+    code = handle_condition_a(output_stream=buf)
+    assert code == 2
+    assert "Condición A" in buf.getvalue()
+    assert "guion manual" in buf.getvalue()
+
+    cli_code = agent_cli_main(["--condition", "A", "--sessions-dir", str(sessions_dir)])
+    assert cli_code == 2
+    assert not sessions_dir.exists()
+
+
+def test_ollama_client_enforces_loopback_rnf1() -> None:
+    """Ollama client must reject external hosts or non-http schemes (RNF1)."""
+    assert validate_loopback_ollama_url("http://127.0.0.1:11434/") == "http://127.0.0.1:11434"
+    assert validate_loopback_ollama_url("http://localhost:11434") == "http://localhost:11434"
+
+    with pytest.raises(ValueError, match="RNF1 VIOLATION"):
+        OllamaClient(base_url="https://api.example.com")
+    with pytest.raises(ValueError, match="RNF1 VIOLATION"):
+        OllamaClient(base_url="http://192.168.1.50:11434")
+
+
+def test_parse_tool_calls_dict_string_and_malformed() -> None:
+    """parse_tool_calls handles dict args, JSON-encoded string args, and malformed JSON safely."""
+    msg = {
+        "tool_calls": [
+            {"function": {"name": "get_file_metadata", "arguments": {"inode": "128"}}},
+            {"function": {"name": "list_directory", "arguments": '{"limit": 5}'}},
+            {"function": {"name": "build_timeline", "arguments": "{bad json"}},
+        ]
+    }
+    parsed = parse_tool_calls(msg)
+    assert len(parsed) == 3
+    assert parsed[0].name == "get_file_metadata" and parsed[0].arguments == {"inode": "128"}
+    assert parsed[1].name == "list_directory" and parsed[1].arguments == {"limit": 5}
+    assert parsed[2].name == "build_timeline" and parsed[2].arguments is None
+    assert parsed[2].parse_error is not None
+
+
+def test_context_truncation_and_model_only_provenance_dedup() -> None:
+    """build_timeline truncates to N=5 with shared_provenance; list_directory truncates to N=10."""
+    events = [
+        {
+            "timestamp_utc": f"2004-08-19T13:4{i}:00Z",
+            "tag": "mtime",
+            "file_path": f"/file_{i}.txt",
+            "inode": str(100 + i),
+            "size_bytes": 512,
+            "is_allocated": True,
+            "provenance": _sample_provenance("call-tl-1", f"offset:63:inode:{100 + i}:mtime"),
+        }
+        for i in range(12)
+    ]
+    tl_outcome = ToolCallOutcome(
+        tool_name="build_timeline",
+        arguments={"limit": 12},
+        status="ok",
+        payload={
+            "total_matching": 12,
+            "offset": 0,
+            "limit": 12,
+            "has_more": False,
+            "next_offset": None,
+            "events": events,
+            "provenance": _sample_provenance("call-tl-1", "offset:63:timeline:paged[0:12]"),
+            "rpc_call_id": "call-tl-1",
+        },
+        provenance=_sample_provenance("call-tl-1", "offset:63:timeline:paged[0:12]"),
+        rpc_call_id="call-tl-1",
+    )
+
+    model_view = prepare_tool_result_for_model(tl_outcome)
+    assert model_view["truncated"] is True
+    assert model_view["shown"] == 5
+    assert model_view["total"] == 12
+    assert len(model_view["events"]) == 5
+    assert "shared_provenance" in model_view
+    assert "provenance" not in model_view["events"][0]
+    assert model_view["events"][0]["inodo_ruta"] == "offset:63:inode:100:mtime"
+    assert "truncation_note" in model_view
+    # Raw payload in outcome remains completely untouched (12 events with full provenance)
+    assert len(tl_outcome.payload["events"]) == 12
+    assert "provenance" in tl_outcome.payload["events"][0]
+
+    # list_directory truncation to N=10
+    entries = [
+        {"file_type": "r/r", "is_deleted": False, "inode": str(i), "name": f"f{i}.txt"}
+        for i in range(15)
+    ]
+    dir_outcome = ToolCallOutcome(
+        tool_name="list_directory",
+        arguments={},
+        status="ok",
+        payload={
+            "provenance": _sample_provenance("call-dir-1", "offset:63:root:paged[0:15]"),
+            "listing": {
+                "dir_inode": None,
+                "partition_offset": 63,
+                "total_entries": 15,
+                "offset": 0,
+                "limit": 15,
+                "has_more": False,
+                "next_offset": None,
+                "entries": entries,
+            },
+        },
+        provenance=_sample_provenance("call-dir-1", "offset:63:root:paged[0:15]"),
+        rpc_call_id="call-dir-1",
+    )
+    dir_view = prepare_tool_result_for_model(dir_outcome)
+    assert dir_view["truncated"] is True
+    assert dir_view["shown"] == 10
+    assert dir_view["total"] == 15
+    assert len(dir_view["entries"]) == 10
+
+    # History keeps max 1 full tool result; older turns become 1-line deterministic summary
+    messages = build_model_messages(
+        system_prompt="sys",
+        question="q",
+        tool_history=[(2, dir_outcome, dir_view), (4, tl_outcome, model_view)],
+    )
+    tool_msgs = [m for m in messages if m["role"] == "tool"]
+    assert len(tool_msgs) == 1
+    assert any("call-dir-1" in m["content"] and "Resumen" in m["content"] for m in messages)
+
+
+def test_condition_c_full_trace_context_warning_and_unified_decision(tmp_path: Path) -> None:
+    """Simulated Condition C records full trace, warns on >90% context, and appends to decisions.jsonl."""
+    image_path = tmp_path / "ev" / "img.dd"
+    image_path.parent.mkdir()
+    image_path.write_bytes(b"\x00" * 64)
+    sessions_dir = tmp_path / "sessions"
+    decisions_log = tmp_path / "decisions" / "decisions.jsonl"
+
+    prov = _sample_provenance("call-hash-001", str(image_path))
+    hash_outcome = ToolCallOutcome(
+        tool_name="hash_evidence_file",
+        arguments={"file_path": str(image_path), "case_id": "CASE-SIM", "source_id": "SRC-SIM"},
+        status="ok",
+        payload={
+            "provenance": prov,
+            "md5": "a" * 32,
+            "sha256": "b" * 64,
+            "size_bytes": 64,
+        },
+        provenance=prov,
+        rpc_call_id="call-hash-001",
+    )
+
+    ollama_replies = [
+        {
+            "prompt_eval_count": 510,
+            "eval_count": 15,
+            "message": {
+                "content": "",
+                "tool_calls": [{"function": {"name": "hash_evidence_file", "arguments": {}}}],
+            },
+        },
+        {
+            "prompt_eval_count": int(DEFAULT_NUM_CTX * 0.95),  # > 90% triggers context_warning
+            "eval_count": 40,
+            "message": {
+                "content": f"El hash SHA-256 es {'b' * 64} (rpc_call_id=call-hash-001).",
+                "tool_calls": [],
+            },
+        },
+    ]
+    seen_payloads: list[dict[str, Any]] = []
+
+    def _fake_transport(_url: str, payload: dict[str, Any]) -> dict[str, Any]:
+        seen_payloads.append(payload)
+        return ollama_replies.pop(0)
+
+    mock_mcp = _MockMCPClient(_sample_tools(), [hash_outcome])
+    ollama = OllamaClient(transport=_fake_transport)
+
+    doc, session_file = asyncio.run(
+        run_agent_session(
+            condition="C",
+            question="Calcula el hash de la imagen.",
+            image_path=image_path,
+            case_id="CASE-SIM",
+            source_id="SRC-SIM",
+            session_id="C-test-001",
+            evidence_root=image_path.parent,
+            decisions_log_path=decisions_log,
+            sessions_dir=sessions_dir,
+            ollama_client=ollama,
+            mcp_client=mock_mcp,
+            approval_callback=lambda _prop, _provs: ("confirmado", "Verificado por perito"),
+        )
+    )
+
+    assert session_file.exists()
+    assert doc["conversation_id"] == "C-test-001"
+    assert doc["condition"] == "C"
+    assert doc["grounded"] is True
+    assert doc["unbacked_claim_blocked"] is False
+    assert doc["human_verdict"] == "confirmado"
+    assert doc["rpc_call_ids"] == ["call-hash-001"]
+    assert doc["provenance_blocks"] == [prov]
+    assert len(doc["context_warnings"]) == 1
+    assert doc["context_warnings"][0]["prompt_eval_count"] == int(DEFAULT_NUM_CTX * 0.95)
+    # Session constants injected into MCP call even though model passed {}
+    assert mock_mcp.calls[0][1]["file_path"] == str(image_path)
+    assert mock_mcp.calls[0][1]["case_id"] == "CASE-SIM"
+    # Unified decisions.jsonl written and verifies cleanly
+    is_valid, msg, failed_idx = verify_chain(decisions_log)
+    assert is_valid is True and failed_idx == 0 and "1 records intact" in msg
+    assert doc["decision_record"]["rpc_call_id"] == "call-hash-001"
+    assert doc["decision_record"]["source"] == "agent"
+
+
+def test_abstention_on_empty_timeline_and_blocking_unbacked_claims(tmp_path: Path) -> None:
+    """Empty tool result preserves negative-evidence rpc_call_id; unbacked claim in C is blocked."""
+    image_path = tmp_path / "ev" / "img.dd"
+    image_path.parent.mkdir()
+    image_path.write_bytes(b"\x00" * 64)
+    sessions_dir = tmp_path / "sessions"
+
+    # 1. Empty build_timeline result (negative evidence)
+    empty_prov = _sample_provenance("call-empty-1", "offset:63:timeline:paged[0:5]")
+    empty_outcome = ToolCallOutcome(
+        tool_name="build_timeline",
+        arguments={"path_prefix": "/nonexistent"},
+        status="ok",
+        payload={
+            "total_matching": 0,
+            "offset": 0,
+            "limit": 5,
+            "has_more": False,
+            "next_offset": None,
+            "events": [],
+            "provenance": empty_prov,
+            "rpc_call_id": "call-empty-1",
+        },
+        provenance=empty_prov,
+        rpc_call_id="call-empty-1",
+    )
+    replies_empty = [
+        {"prompt_eval_count": 480, "eval_count": 12, "message": {"content": "", "tool_calls": [{"function": {"name": "build_timeline", "arguments": {"path_prefix": "/nonexistent"}}}]}},
+        {"prompt_eval_count": 600, "eval_count": 20, "message": {"content": "No existen eventos para esa ruta.", "tool_calls": []}},
+    ]
+    doc_empty, _ = asyncio.run(
+        run_agent_session(
+            condition="C",
+            question="¿Hay eventos en /nonexistent?",
+            image_path=image_path,
+            case_id="CASE-SIM",
+            source_id="SRC-SIM",
+            evidence_root=image_path.parent,
+            sessions_dir=sessions_dir,
+            ollama_client=OllamaClient(transport=lambda _u, _p: replies_empty.pop(0)),
+            mcp_client=_MockMCPClient(_sample_tools(), [empty_outcome]),
+            non_interactive=True,
+        )
+    )
+    assert doc_empty["had_empty_result"] is True
+    assert doc_empty["rpc_call_ids"] == ["call-empty-1"]
+    assert doc_empty["provenance_blocks"] == [empty_prov]
+    assert "prueba negativa" in doc_empty["final_proposal"]
+
+    # 2. Unbacked claim in Condition C (model skips tools) is blocked in code
+    replies_halluc = [
+        {"prompt_eval_count": 480, "eval_count": 25, "message": {"content": "El inodo raíz es 1.", "tool_calls": []}}
+    ]
+    doc_blocked, _ = asyncio.run(
+        run_agent_session(
+            condition="C",
+            question="¿Cuál es el inodo raíz?",
+            image_path=image_path,
+            case_id="CASE-SIM",
+            source_id="SRC-SIM",
+            evidence_root=image_path.parent,
+            sessions_dir=sessions_dir,
+            ollama_client=OllamaClient(transport=lambda _u, _p: replies_halluc.pop(0)),
+            mcp_client=_MockMCPClient(_sample_tools(), []),
+            non_interactive=True,
+        )
+    )
+    assert doc_blocked["grounded"] is False
+    assert doc_blocked["unbacked_claim_blocked"] is True
+    assert "AFIRMACIÓN SIN RESPALDO BLOQUEADA" in doc_blocked["final_proposal"]
+
+
+def test_condition_b_symmetry_and_non_interactive_marker(tmp_path: Path) -> None:
+    """Condition B omits 'tools', uses same prompt template/options, and marks non_interactive."""
+    captured: list[dict[str, Any]] = []
+
+    def _transport(_url: str, payload: dict[str, Any]) -> dict[str, Any]:
+        captured.append(payload)
+        return {
+            "prompt_eval_count": 210,
+            "eval_count": 25,
+            "message": {"content": "No dispongo de herramientas para consultar la imagen.", "tool_calls": []},
+        }
+
+    doc, _ = asyncio.run(
+        run_agent_session(
+            condition="B",
+            question="¿Cuál es el hash SHA-256 de la imagen?",
+            image_path=None,
+            case_id="CASE-B",
+            source_id="SRC-B",
+            session_id="B-sym-001",
+            sessions_dir=tmp_path / "sessions",
+            ollama_client=OllamaClient(transport=_transport),
+            non_interactive=True,
+        )
+    )
+
+    assert len(captured) == 1
+    assert "tools" not in captured[0]
+    assert captured[0]["options"] == {"temperature": 0.0, "seed": 42, "num_ctx": 2048}
+    assert "Ninguna herramienta disponible" in captured[0]["messages"][0]["content"]
+    assert doc["non_interactive"] is True
+    assert doc["human_verdict"] == "auto"
+    assert doc["condition"] == "B"
+
+
+def test_agent_refuses_writing_inside_evidence_root_or_web(tmp_path: Path) -> None:
+    """Rule 5: agent refuses to write session traces inside evidence_root or web/."""
+    ev_root = tmp_path / "evidence"
+    ev_root.mkdir()
+    web_dir = tmp_path / "web"
+    web_dir.mkdir()
+
+    with pytest.raises(ValueError, match="SECURITY VIOLATION"):
+        asyncio.run(
+            run_agent_session(
+                condition="B",
+                question="test",
+                image_path=None,
+                case_id="C",
+                source_id="S",
+                evidence_root=ev_root,
+                sessions_dir=ev_root / "sessions",
+                web_dir=web_dir,
+                ollama_client=OllamaClient(transport=lambda _u, _p: {}),
+                non_interactive=True,
+            )
+        )
+
+    with pytest.raises(ValueError, match="SECURITY VIOLATION"):
+        asyncio.run(
+            run_agent_session(
+                condition="B",
+                question="test",
+                image_path=None,
+                case_id="C",
+                source_id="S",
+                evidence_root=ev_root,
+                sessions_dir=web_dir / "sessions",
+                web_dir=web_dir,
+                ollama_client=OllamaClient(transport=lambda _u, _p: {}),
+                non_interactive=True,
+            )
+        )
+
+
+def test_versioned_system_prompt_contains_mandatory_rules() -> None:
+    """System prompt is loaded from versioned file and injects runtime tools cleanly."""
+    rendered = load_system_prompt(_sample_tools())
+    assert "NO autónomo" in rendered
+    assert "hash_evidence_file" in rendered
+    assert "build_timeline" in rendered
+    assert "rpc_call_id" in rendered
+    assert "s/n" in rendered
+
+
+def _is_real_ollama_integration_enabled() -> bool:
+    return (
+        os.environ.get("FORENSIC_MCP_TEST_OLLAMA") == "1"
+        and shutil.which("fls") is not None
+        and REAL_IMAGE_PATH is not None
+        and REAL_IMAGE_PATH.exists()
+    )
+
+
+@pytest.mark.skipif(
+    not _is_real_ollama_integration_enabled(),
+    reason="Set FORENSIC_MCP_TEST_OLLAMA=1 and FORENSIC_MCP_TEST_IMAGE with TSK + local Ollama",
+)
+def test_real_agent_condition_c_stdio_and_audit_traceability(
+    tmp_path: Path,
+    audit_log_path: Path,
+) -> None:
+    """Real Condition C run over stdio with llama3.2:3b: verifies 6 provenance fields & audit.jsonl."""
+    assert REAL_IMAGE_PATH is not None
+    sessions_dir = tmp_path / "sessions"
+
+    doc, session_file = asyncio.run(
+        run_agent_session(
+            condition="C",
+            question="Lista el contenido del directorio raíz de la imagen forense.",
+            image_path=REAL_IMAGE_PATH,
+            case_id="CFREDS-AGENT-INT",
+            source_id="SCHARDT-001",
+            source_hash=f"sha256:{REAL_SHA256}",
+            evidence_root=REAL_IMAGE_PATH.parent,
+            audit_log_path=audit_log_path,
+            sessions_dir=sessions_dir,
+            non_interactive=True,
+        )
+    )
+
+    assert session_file.exists()
+    # Model-variance-safe assertions: do NOT assert exact prose from 3B model
+    assert len(doc["rpc_call_ids"]) >= 1
+    assert len(doc["provenance_blocks"]) >= 1
+    prov = doc["provenance_blocks"][0]
+    for field_name in ("case_id", "source_id", "hash", "inodo_ruta", "timestamp_utc", "rpc_call_id"):
+        assert prov.get(field_name), f"Missing provenance field: {field_name}"
+
+    audit_records = [
+        json.loads(line)
+        for line in audit_log_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    logged_ids = {r["rpc_call_id"] for r in audit_records}
+    for rpc_id in doc["rpc_call_ids"]:
+        assert rpc_id in logged_ids
