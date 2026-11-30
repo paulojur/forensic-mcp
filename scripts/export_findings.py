@@ -198,14 +198,11 @@ async def export_all_findings(
         }
         call_tl = await server.call_tool("build_timeline", tl_args)
         tl_payload = call_tl.structured_content or {}
-        prov_tl = tl_payload.get("events", [{}])[0].get("provenance", {}) if tl_payload.get("events") else {
-            "case_id": case_id,
-            "source_id": source_id,
-            "hash": known_source_hash,
-            "inodo_ruta": "offset:63:timeline",
-            "timestamp_utc": utc_now_iso(),
-            "rpc_call_id": "call-timeline-root",
-        }
+        prov_tl = tl_payload.get("provenance") or (
+            tl_payload.get("events", [{}])[0].get("provenance", {})
+            if tl_payload.get("events")
+            else {}
+        )
         findings.append(
             {
                 "id": fid,

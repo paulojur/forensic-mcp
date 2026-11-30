@@ -116,7 +116,7 @@ Listado paginado de entradas de directorio:
 
 ### 2.4 Herramienta `build_timeline` (RF3)
 
-Eventos cronológicos ordenados de forma determinista con paginación en flujo:
+Eventos cronológicos ordenados de forma determinista con paginación en flujo. A partir de v0.5.0 incluye además `provenance` y `rpc_call_id` en la raíz del resultado (ambos opcionales por retrocompatibilidad y siempre rellenados por el servidor incluso cuando `events` está vacío, para garantizar trazabilidad de pruebas negativas):
 
 ```json
 {
@@ -125,6 +125,15 @@ Eventos cronológicos ordenados de forma determinista con paginación en flujo:
   "limit": 20,
   "has_more": true,
   "next_offset": 20,
+  "provenance": {
+    "case_id": "CFREDS-HACKING-2004",
+    "source_id": "SCHARDT-001",
+    "hash": "sha256:65e2002fed0b286f49541c7e97dcec0dda913d51a063ceeed86782bdacda2312",
+    "inodo_ruta": "offset:63:timeline:paged[0:20]",
+    "timestamp_utc": "2026-11-30T18:00:00Z",
+    "rpc_call_id": "..."
+  },
+  "rpc_call_id": "...",
   "events": [
     {
       "timestamp_utc": "2004-08-19T13:41:00Z",

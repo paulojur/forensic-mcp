@@ -200,6 +200,14 @@ class TimelineResult(BaseModel):
     has_more: bool = Field(..., description="True if subsequent events exist")
     next_offset: int | None = Field(None, description="Next offset cursor if has_more is True")
     events: list[TimelineEvent] = Field(default_factory=list, description="Page of timeline events")
+    provenance: Provenance | None = Field(
+        None,
+        description="Top-level provenance for the timeline query (populated even when events is empty)",
+    )
+    rpc_call_id: str | None = Field(
+        None,
+        description="Unique RPC call ID linking this timeline query to audit.jsonl",
+    )
 
 
 class StructuredError(BaseModel):

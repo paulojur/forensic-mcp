@@ -165,6 +165,15 @@ def parse_and_filter_bodyfile_stream(
             )
         )
 
+    root_provenance = Provenance(
+        case_id=case_id,
+        source_id=source_id,
+        hash=image_digest,
+        inodo_ruta=f"offset:{partition_offset}:timeline:paged[{offset}:{offset + limit}]",
+        timestamp_utc=analysis_ts,
+        rpc_call_id=rpc_call_id,
+    )
+
     return TimelineResult(
         total_matching=total_matching,
         offset=offset,
@@ -172,6 +181,8 @@ def parse_and_filter_bodyfile_stream(
         has_more=has_more,
         next_offset=next_offset,
         events=events,
+        provenance=root_provenance,
+        rpc_call_id=rpc_call_id,
     )
 
 
