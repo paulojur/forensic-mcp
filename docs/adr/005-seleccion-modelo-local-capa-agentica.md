@@ -104,3 +104,49 @@ La fabricación de argumentos plausibles observada en qwen2.5:3b justifica la
 validación semántica de parámetros en el servidor MCP: un inodo inexistente o
 fuera del rango de la partición debe producir un error estructurado, y no una
 consulta ejecutada sobre el artefacto equivocado.
+
+## Nota de corrección (2026-11-30) — Re-evaluación con firmas reales del servidor
+
+La evaluación original de 2026-11-13 utilizó esquemas simplificados escritos a
+mano en `scripts/mini-benchmark.py` que no coincidían exactamente con las
+firmas reales de `src/forensic_mcp/server.py` (cuatro herramientas registradas,
+`dir_inode: str`, `inode: str`, `start_time_utc`/`end_time_utc`, `expected_hash`
+sin descripción de parámetro y ausencia de RF4/RF5).
+
+El 2026-11-30 se reescribió `scripts/mini-benchmark.py` para descubrir las
+cuatro herramientas en tiempo de ejecución vía MCP `stdio` (`list_tools()`),
+aplicar exactamente la misma proyección compacta que el agente
+(`project_tools_for_ollama(bind_session_constants=True)`, vinculando en el
+harness `image_path`, `file_path`, `case_id`, `source_id`, `source_hash` y
+`partition_offset`) e incluir el prompt de sistema versionado
+(`agent/prompts/system_es.md`), con `temperature=0`, `seed=42`, `num_ctx=2048`
+y `n=3` repeticiones sobre las cinco preguntas originales:
+
+| Modelo | Herramienta correcta | Argumentos válidos | Latencia media (s) | Mín (s) | Máx (s) | Muestras |
+|---|---|---|---|---|---|---|
+| llama3.2:3b | 15/15 | 10/15 | 1,00 | 0,28 | 3,27 | 15 |
+| qwen2.5:3b | 9/15 | 6/15 | 1,80 | 0,41 | 6,65 | 15 |
+
+### Hallazgos de la re-evaluación
+
+- **La decisión se mantiene:** `llama3.2:3b` conserva una ventaja clara sobre
+  `qwen2.5:3b` tanto en selección de herramienta (`15/15` frente a `9/15`) como
+  en validez de argumentos (`10/15` frente a `6/15`) y latencia media (`1,00 s`
+  frente a `1,80 s`).
+- **Degradación medible con esquemas reales sin descripciones por parámetro:**
+  - En `Q1_hash`, `llama3.2:3b` eligió `hash_evidence_file` 3/3 veces pero
+    fabricó un `expected_hash` sintético (`MD5:1234...`) en las tres corridas al
+    carecer el parámetro de descripción en el esquema Pydantic; el servidor
+    rechaza ese valor con error estructurado `INVALID_INPUT`, confirmando que la
+    frontera real de seguridad reside en la validación del servidor y no en el
+    prompt.
+  - En `Q4_tl_prefix`, `llama3.2:3b` acertó 1/3 veces y emitió `path_prefix: ""`
+    en 2/3 corridas pese a `temperature=0` y `seed=42`, evidenciando varianza
+    residual en inferencia GPU de un modelo 3B.
+  - En `Q2_root`, `llama3.2:3b` acertó 3/3 veces (raíz implícita), mientras que
+    `qwen2.5:3b` fabricó `dir_inode: "root"` en 3/3 corridas y omitió la llamada
+    de herramienta en `Q1_hash` (0/3) y `Q4_tl_prefix` (0/3).
+- **Consumo de contexto medido:** cada consulta inicial con prompt de sistema y
+  las cuatro herramientas proyectadas consumió entre `1001` y `1023` tokens
+  (`~50 %` de `num_ctx=2048`), dejando margen operativo de ~1000 tokens para el
+  resultado truncado de la herramienta y la salida del modelo.
