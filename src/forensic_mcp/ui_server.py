@@ -8,13 +8,10 @@ Binds strictly to loopback (127.0.0.1) and rejects untrusted origins.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import mimetypes
 import os
 import sys
-import threading
-import uuid
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,11 +20,30 @@ from urllib.parse import unquote, urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from forensic_mcp.models import utc_now_iso
+from forensic_mcp.decisions import (
+    GENESIS_PREV_HASH,
+    append_decision_record,
+    compute_canonical_record_hash,
+    get_decisions_log_path,
+    read_decisions_chain,
+    validate_decisions_log_location,
+)
 
-GENESIS_PREV_HASH = "0" * 64
 MAX_PAYLOAD_BYTES = 8192
-_CHAIN_LOCK = threading.RLock()
+
+__all__ = [
+    "DecisionInput",
+    "GENESIS_PREV_HASH",
+    "MAX_PAYLOAD_BYTES",
+    "UIRequestHandler",
+    "append_decision_record",
+    "compute_canonical_record_hash",
+    "create_ui_server",
+    "get_decisions_log_path",
+    "main",
+    "read_decisions_chain",
+    "validate_decisions_log_location",
+]
 
 
 class DecisionInput(BaseModel):
@@ -38,95 +54,6 @@ class DecisionInput(BaseModel):
     finding_id: str = Field(..., min_length=1)
     decision: Literal["confirmado", "descartado"]
     analyst_note: str = Field(default="", max_length=500)
-
-
-def get_decisions_log_path() -> Path:
-    """Resolve target decisions.jsonl path from env or default."""
-    raw = os.environ.get("FORENSIC_MCP_DECISIONS_LOG", "decisions/decisions.jsonl")
-    return Path(raw).resolve()
-
-
-def validate_decisions_log_location(log_path: Path, evidence_root: Path | None) -> None:
-    """Ensure decisions log does not reside inside the evidence root."""
-    if evidence_root is None:
-        return
-    resolved_root = evidence_root.resolve()
-    resolved_log = log_path.resolve()
-    try:
-        resolved_log.relative_to(resolved_root)
-        raise ValueError(
-            f"SECURITY VIOLATION: decisions log '{resolved_log}' cannot reside "
-            f"inside FORENSIC_MCP_EVIDENCE_ROOT '{resolved_root}'."
-        )
-    except ValueError as err:
-        if "SECURITY VIOLATION" in str(err):
-            raise
-        # Not relative to evidence_root, which is valid
-
-
-def compute_canonical_record_hash(record_without_hash: dict[str, Any]) -> str:
-    """Compute deterministic SHA-256 over canonical UTF-8 JSON representation."""
-    canonical_bytes = json.dumps(
-        record_without_hash,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return hashlib.sha256(canonical_bytes).hexdigest()
-
-
-def read_decisions_chain(log_path: Path) -> list[dict[str, Any]]:
-    """Read and parse all records in decisions.jsonl."""
-    if not log_path.exists():
-        return []
-    records: list[dict[str, Any]] = []
-    with log_path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            stripped = line.strip()
-            if stripped:
-                records.append(json.loads(stripped))
-    return records
-
-
-def append_decision_record(
-    log_path: Path,
-    finding_id: str,
-    decision: str,
-    analyst_note: str,
-    evidence_root: Path | None = None,
-) -> dict[str, Any]:
-    """Append a new decision record to the hash chain under thread lock."""
-    validate_decisions_log_location(log_path, evidence_root)
-
-    with _CHAIN_LOCK:
-        records = read_decisions_chain(log_path)
-        if not records:
-            next_index = 1
-            prev_sha256 = GENESIS_PREV_HASH
-        else:
-            last = records[-1]
-            next_index = int(last["index"]) + 1
-            prev_sha256 = str(last["record_sha256"])
-
-        record_dict = {
-            "index": next_index,
-            "decision_id": str(uuid.uuid4()),
-            "finding_id": finding_id.strip(),
-            "decision": decision,
-            "timestamp_utc": utc_now_iso(),
-            "analyst_note": analyst_note.strip(),
-            "prev_sha256": prev_sha256,
-        }
-
-        record_sha256 = compute_canonical_record_hash(record_dict)
-        record_dict["record_sha256"] = record_sha256
-
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        with log_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record_dict, ensure_ascii=False) + "\n")
-            fh.flush()
-
-        return record_dict
 
 
 class UIRequestHandler(BaseHTTPRequestHandler):

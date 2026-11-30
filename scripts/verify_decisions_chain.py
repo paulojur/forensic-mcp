@@ -90,10 +90,15 @@ def verify_chain(log_path: Path) -> tuple[bool, str, int]:
                 idx,
             )
 
-        finding_id = record.get("finding_id", "unknown")
+        anchor = (
+            record.get("finding_id")
+            or record.get("rpc_call_id")
+            or record.get("session_id")
+            or "unknown"
+        )
         decision = record.get("decision", "unknown")
         print(
-            f"  [OK] Registro {idx:03d} | Hallazgo: {finding_id} | Decisión: {decision} | "
+            f"  [OK] Registro {idx:03d} | Ancla: {anchor} | Decisión: {decision} | "
             f"Hash: {expected_hash[:16]}..."
         )
 
