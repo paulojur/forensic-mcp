@@ -34,6 +34,70 @@ _ISTAT_LINKS_RE = re.compile(r"Links:\s*(\d+)")
 _ATTR_LINE_RE = re.compile(
     r"Type:\s*([^\s]+)\s*\(([^)]+)\)\s+Name:\s*([^\s]+)\s+(Resident|Non-Resident)\s+size:\s*(\d+)"
 )
+_VALID_INODE_RE = re.compile(r"^(?:\d+|\d+-\d+-\d+)$")
+
+
+def validate_inode_format(
+    inode: str | int,
+    *,
+    param_name: str = "inode",
+    rpc_call_id: str = "",
+) -> str:
+    """Validate that an inode is a non-negative decimal integer or NTFS triplet (N-N-N).
+
+    Rejects filenames, paths, or malformed strings with INVALID_INPUT before any TSK
+    subprocess is spawned.
+    """
+    if isinstance(inode, bool):
+        raise ForensicToolError(
+            code="INVALID_INPUT",
+            message=f"Invalid {param_name}: expected decimal integer or NTFS triplet (N-N-N).",
+            rpc_call_id=rpc_call_id,
+        )
+    raw = str(inode).strip()
+    if not _VALID_INODE_RE.match(raw):
+        preview = raw[:64] + ("..." if len(raw) > 64 else "")
+        raise ForensicToolError(
+            code="INVALID_INPUT",
+            message=(
+                f"Invalid {param_name} '{preview}': expected decimal integer "
+                f"or NTFS triplet (N-N-N)."
+            ),
+            rpc_call_id=rpc_call_id,
+        )
+    return raw
+
+
+def format_tsk_execution_error(
+    cmd: str,
+    args: Sequence[str],
+    stderr: str,
+    returncode: int,
+) -> str:
+    """Build a short TSK execution error limited to code, first error line, and attempted command.
+
+    Never includes TSK usage/help dumps (which can exceed 1.5 KB and pollute model context).
+    """
+    first_error = ""
+    for raw_line in (stderr or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if "usage:" in line.lower():
+            break
+        first_error = line
+        break
+
+    if not first_error:
+        first_error = f"process exited with code {returncode}"
+    if len(first_error) > 200:
+        first_error = first_error[:200].rstrip() + "..."
+
+    attempted = " ".join([cmd, *args])
+    if len(attempted) > 160:
+        attempted = attempted[:160].rstrip() + "..."
+
+    return f"TSK command '{cmd}' failed (exit {returncode}): {first_error} [cmd: {attempted}]"
 
 
 def parse_mmls_output(
@@ -352,10 +416,9 @@ class TSKAdapter:
             ) from exc
 
         if proc.returncode != 0:
-            err_msg = proc.stderr.strip() or f"Process exited with code {proc.returncode}"
             raise ForensicToolError(
                 code="TSK_EXECUTION_ERROR",
-                message=f"TSK command '{cmd}' failed: {err_msg}",
+                message=format_tsk_execution_error(cmd, args, proc.stderr or "", proc.returncode),
                 rpc_call_id=rpc_call_id,
             )
 
@@ -411,12 +474,18 @@ class TSKAdapter:
         rpc_call_id: str = "",
     ) -> DirectoryListing:
         """List files and directories using fls (non-recursive) with pagination."""
+        clean_inode: str | None = None
+        if dir_inode is not None:
+            clean_inode = validate_inode_format(
+                dir_inode, param_name="dir_inode", rpc_call_id=rpc_call_id
+            )
+
         with open_evidence_readonly(image_path, "rb", rpc_call_id=rpc_call_id):
             pass
 
         args = ["-o", str(partition_offset), str(image_path)]
-        if dir_inode is not None:
-            args.append(str(dir_inode))
+        if clean_inode is not None:
+            args.append(clean_inode)
 
         stdout = self._execute(
             self.fls_cmd,
@@ -425,7 +494,7 @@ class TSKAdapter:
         )
         return parse_fls_output(
             stdout,
-            dir_inode=str(dir_inode) if dir_inode is not None else None,
+            dir_inode=clean_inode,
             partition_offset=partition_offset,
             limit=limit,
             offset=offset,
@@ -440,16 +509,18 @@ class TSKAdapter:
         rpc_call_id: str = "",
     ) -> InodeMetadata:
         """Extract detailed metadata for an inode using istat -z UTC."""
+        clean_inode = validate_inode_format(inode, param_name="inode", rpc_call_id=rpc_call_id)
+
         with open_evidence_readonly(image_path, "rb", rpc_call_id=rpc_call_id):
             pass
 
-        args = ["-z", "UTC", "-o", str(partition_offset), str(image_path), str(inode)]
+        args = ["-z", "UTC", "-o", str(partition_offset), str(image_path), clean_inode]
         stdout = self._execute(
             self.istat_cmd,
             args,
             rpc_call_id=rpc_call_id,
         )
-        return parse_istat_output(stdout, inode=str(inode))
+        return parse_istat_output(stdout, inode=clean_inode)
 
     def stream_bodyfile(
         self,
@@ -519,10 +590,10 @@ class TSKAdapter:
                 )
 
         if proc.returncode != 0:
-            err = proc.stderr.read().strip() if proc.stderr else ""
+            err = proc.stderr.read() if proc.stderr else ""
             raise ForensicToolError(
                 code="TSK_EXECUTION_ERROR",
-                message=f"TSK command '{self.fls_cmd}' failed with returncode {proc.returncode}: {err}",
+                message=format_tsk_execution_error(self.fls_cmd, cmd[1:], err, proc.returncode),
                 rpc_call_id=rpc_call_id,
             )
 

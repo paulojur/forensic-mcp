@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from forensic_mcp.adapters.tsk import TSKAdapter
+from forensic_mcp.adapters.tsk import TSKAdapter, validate_inode_format
 from forensic_mcp.evidence import open_evidence_readonly, resolve_evidence_path
 from forensic_mcp.models import (
     DirectoryListingResult,
@@ -71,6 +71,7 @@ def extract_inode_metadata(
 ) -> FileMetadataResult:
     """Extract normalized metadata for an inode within a disk image."""
     call_id = rpc_call_id or new_rpc_call_id()
+    clean_inode = validate_inode_format(inode, param_name="inode", rpc_call_id=call_id)
     adapter = tsk_adapter or TSKAdapter()
 
     effective_offset = (
@@ -82,7 +83,7 @@ def extract_inode_metadata(
     metadata = adapter.get_inode_metadata(
         image_path,
         partition_offset=effective_offset,
-        inode=inode,
+        inode=clean_inode,
         rpc_call_id=call_id,
     )
 
@@ -93,7 +94,7 @@ def extract_inode_metadata(
     )
 
     name_label = f":{metadata.names[0]}" if metadata.names else ""
-    inodo_ruta = f"offset:{effective_offset}:inode:{inode}{name_label}"
+    inodo_ruta = f"offset:{effective_offset}:inode:{clean_inode}{name_label}"
 
     provenance = Provenance(
         case_id=case_id,
@@ -125,6 +126,11 @@ def list_image_directory(
 ) -> DirectoryListingResult:
     """List directory entries using fls with deterministic pagination."""
     call_id = rpc_call_id or new_rpc_call_id()
+    clean_dir_inode = (
+        validate_inode_format(dir_inode, param_name="dir_inode", rpc_call_id=call_id)
+        if dir_inode is not None
+        else None
+    )
     adapter = tsk_adapter or TSKAdapter()
 
     effective_offset = (
@@ -136,7 +142,7 @@ def list_image_directory(
     listing = adapter.list_directory(
         image_path,
         partition_offset=effective_offset,
-        dir_inode=dir_inode,
+        dir_inode=clean_dir_inode,
         limit=limit,
         offset=offset,
         rpc_call_id=call_id,
@@ -148,7 +154,7 @@ def list_image_directory(
         rpc_call_id=call_id,
     )
 
-    inode_str = f"inode:{dir_inode}" if dir_inode is not None else "root"
+    inode_str = f"inode:{clean_dir_inode}" if clean_dir_inode is not None else "root"
     inodo_ruta = f"offset:{effective_offset}:{inode_str}:paged[{offset}:{offset + limit}]"
 
     provenance = Provenance(

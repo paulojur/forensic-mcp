@@ -240,3 +240,160 @@ def test_startup_logs_warning_when_evidence_root_writable(
     assert "writable" in record["outcome"]["warning"]
 
 
+def test_list_directory_rejects_non_numeric_dir_inode_without_subprocess(
+    small_dd_image: Path,
+    evidence_dir: Path,
+    audit_log_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """dir_inode='NTLDR' must fail with INVALID_INPUT without spawning any TSK subprocess."""
+    import subprocess
+
+    def _forbid_run(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("subprocess.run must NOT be called for invalid dir_inode")
+
+    monkeypatch.setattr(subprocess, "run", _forbid_run)
+
+    server = create_server(audit_log_path=audit_log_path, evidence_root=evidence_dir)
+    with pytest.raises(ToolError) as exc_info:
+        asyncio.run(
+            server.call_tool(
+                "list_directory",
+                {
+                    "image_path": str(small_dd_image),
+                    "case_id": "CASE-VAL",
+                    "source_id": "SRC-VAL",
+                    "dir_inode": "NTLDR",
+                },
+            )
+        )
+
+    raw_err = str(exc_info.value)
+    payload = json.loads(raw_err[raw_err.index("{") :])
+    assert payload["code"] == "INVALID_INPUT"
+    assert "NTLDR" in payload["message"]
+    assert "usage:" not in payload["message"].lower()
+
+
+def test_list_directory_rejects_windows_path_dir_inode_without_subprocess(
+    small_dd_image: Path,
+    evidence_dir: Path,
+    audit_log_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """dir_inode='`C:\\Windows\\...`' must fail with INVALID_INPUT without spawning any subprocess."""
+    import subprocess
+
+    def _forbid_run(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("subprocess.run must NOT be called for path-like dir_inode")
+
+    monkeypatch.setattr(subprocess, "run", _forbid_run)
+
+    server = create_server(audit_log_path=audit_log_path, evidence_root=evidence_dir)
+    with pytest.raises(ToolError) as exc_info:
+        asyncio.run(
+            server.call_tool(
+                "list_directory",
+                {
+                    "image_path": str(small_dd_image),
+                    "case_id": "CASE-VAL",
+                    "source_id": "SRC-VAL",
+                    "dir_inode": "`C:\\Windows\\System32`",
+                },
+            )
+        )
+
+    raw_err = str(exc_info.value)
+    payload = json.loads(raw_err[raw_err.index("{") :])
+    assert payload["code"] == "INVALID_INPUT"
+    assert "usage:" not in payload["message"].lower()
+
+
+def test_get_file_metadata_accepts_ntfs_triplet_inode_and_proceeds_to_tsk(
+    small_dd_image: Path,
+    evidence_dir: Path,
+    audit_log_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """inode='3662-128-3' (NTFS triplet) passes validation and invokes istat."""
+    import subprocess
+    from types import SimpleNamespace
+
+    fixture_path = Path(__file__).parent / "fixtures" / "tsk" / "istat_file_128_output.txt"
+    istat_stdout = fixture_path.read_text(encoding="utf-8")
+    captured_cmds: list[list[str]] = []
+
+    monkeypatch.setattr(shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
+
+    def _fake_run(cmd_list: list[str], **_kwargs: Any) -> Any:
+        captured_cmds.append(list(cmd_list))
+        return SimpleNamespace(returncode=0, stdout=istat_stdout, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+
+    server = create_server(audit_log_path=audit_log_path, evidence_root=evidence_dir)
+    res = asyncio.run(
+        server.call_tool(
+            "get_file_metadata",
+            {
+                "image_path": str(small_dd_image),
+                "case_id": "CASE-VAL",
+                "source_id": "SRC-VAL",
+                "inode": "3662-128-3",
+                "partition_offset": 63,
+            },
+        )
+    )
+
+    assert res.is_error is False
+    assert len(captured_cmds) == 1
+    assert captured_cmds[0][0] == "istat"
+    assert captured_cmds[0][-1] == "3662-128-3"
+    assert res.structured_content is not None
+    assert res.structured_content["metadata"]["inode"] == "3662-128-3"
+
+
+def test_tsk_execution_error_strips_usage_help_text(
+    small_dd_image: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TSK_EXECUTION_ERROR must keep only first error line + command, never 'usage:' help text."""
+    import subprocess
+    from types import SimpleNamespace
+
+    from forensic_mcp.models import ForensicToolError
+
+    huge_usage_stderr = (
+        "Invalid address: 999999999\n"
+        "usage: istat [-B num] [-f fstype] [-i imgtype] [-b dev_sector_size] "
+        "[-o imgoffset] [-P pooltype] [-p poolvol] [-z zone] [-s seconds] "
+        "[-vV] image [images] inum\n"
+        + "\t-B num: force the display of NUM address of block pointers\n" * 25
+    )
+    assert len(huge_usage_stderr) > 1500
+
+    monkeypatch.setattr(shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_a, **_kw: SimpleNamespace(returncode=1, stdout="", stderr=huge_usage_stderr),
+    )
+
+    adapter = TSKAdapter()
+    with pytest.raises(ForensicToolError) as exc_info:
+        adapter.get_inode_metadata(
+            small_dd_image,
+            partition_offset=63,
+            inode="999999999",
+            rpc_call_id="call-err-test",
+        )
+
+    err = exc_info.value
+    assert err.code == "TSK_EXECUTION_ERROR"
+    assert "usage:" not in err.message.lower()
+    assert "Invalid address: 999999999" in err.message
+    assert "istat" in err.message
+    assert len(err.message) < 400
+
+
+

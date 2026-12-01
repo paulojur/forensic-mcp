@@ -105,6 +105,16 @@ validación semántica de parámetros en el servidor MCP: un inodo inexistente o
 fuera del rango de la partición debe producir un error estructurado, y no una
 consulta ejecutada sobre el artefacto equivocado.
 
+*Estado de implementación (2026-12-01):* la validación de formato de inodos
+(`inode` en `get_file_metadata` y `dir_inode` en `list_directory`) está
+implementada en `src/forensic_mcp/adapters/tsk.py` (`validate_inode_format`) y
+`src/forensic_mcp/tools/metadata.py` antes de invocar cualquier binario TSK:
+solo se aceptan enteros decimales o tripletes NTFS (`^\d+-\d+-\d+$`),
+devolviendo `INVALID_INPUT` sin lanzar subproceso ante nombres de fichero o
+rutas. Asimismo, `format_tsk_execution_error` limita `TSK_EXECUTION_ERROR` al
+código de salida, la primera línea de error y el comando intentado, eliminando
+los volcados `usage:` (~1,5 KB) que contaminaban el contexto del modelo.
+
 ## Reconciliación con firmas reales del servidor (2026-11-30)
 
 Esta sección reconcilia el registro histórico de 2026-11-13 (que se conserva
