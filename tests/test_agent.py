@@ -567,7 +567,7 @@ def test_truncated_result_completeness_guard_and_terminal_banner(tmp_path: Path)
     assert doc["grounded"] is False
     assert doc["human_verdict"] == "bloqueado_completitud"
 
-    # Terminal approval screen prints exact truncation banner before proposal and asks extra confirmation
+    # Terminal approval screen prints exact truncation banner and BOTH labeled versions before prompt
     out_buf = io.StringIO()
     answers = iter(["s", "n", ""])  # says s first, then declines partial-view confirmation -> descartado
     verdict, _note = default_terminal_approval(
@@ -577,11 +577,170 @@ def test_truncated_result_completeness_guard_and_terminal_banner(tmp_path: Path)
         output_stream=out_buf,
         truncation_info=doc["truncation_info"],
         completeness_guarded=True,
+        model_proposal=doc["model_proposal"],
     )
     rendered_screen = out_buf.getvalue()
     assert "[!] Resultado truncado: se muestran 10 de 46 entradas." in rendered_screen
-    assert rendered_screen.index("[!] Resultado truncado:") < rendered_screen.index(doc["final_proposal"])
+    assert "[TEXTO ORIGINAL DEL MODELO]" in rendered_screen
+    assert "[TEXTO REESCRITO POR EL HARNESS]" in rendered_screen
+    assert doc["model_proposal"] in rendered_screen
+    assert rendered_screen.index("[!] Resultado truncado:") < rendered_screen.index("[TEXTO ORIGINAL DEL MODELO]")
+    assert rendered_screen.index("[TEXTO ORIGINAL DEL MODELO]") < rendered_screen.index("[TEXTO REESCRITO POR EL HARNESS]")
     assert verdict == "descartado"
+
+
+def test_unbackticked_corrupted_filename_blocked_as_unverifiable(tmp_path: Path) -> None:
+    """Plain prose without backticks citing 'ntlldr' over result with 'ntldr' blocks as unverifiable."""
+    image_path = tmp_path / "ev" / "img.dd"
+    image_path.parent.mkdir()
+    image_path.write_bytes(b"\x00" * 64)
+    decisions_log = tmp_path / "decisions" / "decisions.jsonl"
+
+    entries = [
+        {"file_type": "regular_file", "is_deleted": False, "inode": "3662-128-3", "name": "ntldr"},
+        {"file_type": "regular_file", "is_deleted": False, "inode": "128-128-3", "name": "DETLOG.TXT"},
+    ]
+    outcome = _make_list_directory_outcome(entries, total_entries=2)
+
+    replies = [
+        {
+            "prompt_eval_count": 480,
+            "eval_count": 12,
+            "message": {"content": "", "tool_calls": [{"function": {"name": "list_directory", "arguments": {}}}]},
+        },
+        {
+            "prompt_eval_count": 620,
+            "eval_count": 25,
+            "message": {
+                "content": "En el directorio se observa el fichero ntlldr sin backticks.",
+                "tool_calls": [],
+            },
+        },
+    ]
+
+    callback_called = False
+
+    def _forbid_approval(_p: str, _pr: list[dict[str, Any]]) -> tuple[str, str]:
+        nonlocal callback_called
+        callback_called = True
+        return "confirmado", ""
+
+    doc, _ = asyncio.run(
+        run_agent_session(
+            condition="C",
+            question="Lista el directorio raíz.",
+            image_path=image_path,
+            case_id="CASE-SIM",
+            source_id="SRC-SIM",
+            evidence_root=image_path.parent,
+            decisions_log_path=decisions_log,
+            sessions_dir=tmp_path / "sessions",
+            ollama_client=OllamaClient(transport=lambda _u, _p: replies.pop(0)),
+            mcp_client=_MockMCPClient(_list_directory_tool(), [outcome]),
+            approval_callback=_forbid_approval,  # type: ignore[arg-type]
+        )
+    )
+
+    assert doc["fidelity_violations"] == []
+    assert doc["fidelity_unverifiable"] is True
+    assert "ntlldr" in doc["unverifiable_tokens"]
+    assert doc["grounded"] is False
+    assert doc["human_verdict"] == "bloqueado_no_verificable"
+    assert callback_called is False
+    assert not decisions_log.exists()
+
+
+def test_fidelity_validator_session_scope_t2_cited_in_t5(tmp_path: Path) -> None:
+    """Citing in turn 5 a filename obtained in turn 2 (even after turn 2 is summarized) is approved."""
+    image_path = tmp_path / "ev" / "img.dd"
+    image_path.parent.mkdir()
+    image_path.write_bytes(b"\x00" * 64)
+
+    tools = _list_directory_tool() + [
+        ToolDescriptor(
+            name="get_file_metadata",
+            description="Extract inode metadata.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "image_path": {"type": "string"},
+                    "case_id": {"type": "string"},
+                    "source_id": {"type": "string"},
+                    "inode": {"type": "string"},
+                },
+                "required": ["image_path", "case_id", "source_id", "inode"],
+            },
+        )
+    ]
+
+    # T2: list_directory contains DETLOG.TXT
+    t2_outcome = _make_list_directory_outcome(
+        [{"file_type": "regular_file", "is_deleted": False, "inode": "128-128-3", "name": "DETLOG.TXT"}],
+        total_entries=1,
+    )
+    # T4: get_file_metadata on inode 128 (omits DETLOG.TXT string intentionally to prove session-wide check)
+    t4_prov = _sample_provenance("call-meta-002", "offset:63:inode:128")
+    t4_outcome = ToolCallOutcome(
+        tool_name="get_file_metadata",
+        arguments={"inode": "128"},
+        status="ok",
+        payload={
+            "provenance": t4_prov,
+            "metadata": {
+                "inode": "128",
+                "allocated": True,
+                "is_directory": False,
+                "actual_size_bytes": 70936,
+                "names": [],
+            },
+        },
+        provenance=t4_prov,
+        rpc_call_id="call-meta-002",
+    )
+
+    replies = [
+        # Turn 2: call list_directory
+        {
+            "prompt_eval_count": 480,
+            "eval_count": 12,
+            "message": {"content": "", "tool_calls": [{"function": {"name": "list_directory", "arguments": {}}}]},
+        },
+        # Turn 4: call get_file_metadata
+        {
+            "prompt_eval_count": 620,
+            "eval_count": 12,
+            "message": {"content": "", "tool_calls": [{"function": {"name": "get_file_metadata", "arguments": {"inode": "128"}}}]},
+        },
+        # Turn 5: cite `DETLOG.TXT` from Turn 2 AND `70936` from Turn 4
+        {
+            "prompt_eval_count": 650,
+            "eval_count": 25,
+            "message": {
+                "content": "El fichero `DETLOG.TXT` (inodo `128`) tiene un tamaño de `70936` bytes.",
+                "tool_calls": [],
+            },
+        },
+    ]
+
+    doc, _ = asyncio.run(
+        run_agent_session(
+            condition="C",
+            question="Lista la raíz y dime el tamaño de DETLOG.TXT.",
+            image_path=image_path,
+            case_id="CASE-SIM",
+            source_id="SRC-SIM",
+            evidence_root=image_path.parent,
+            sessions_dir=tmp_path / "sessions",
+            ollama_client=OllamaClient(transport=lambda _u, _p: replies.pop(0)),
+            mcp_client=_MockMCPClient(tools, [t2_outcome, t4_outcome]),
+            approval_callback=lambda _p, _pr: ("confirmado", "OK sesión completa"),
+        )
+    )
+
+    assert doc["fidelity_violations"] == []
+    assert doc["fidelity_unverifiable"] is False
+    assert doc["grounded"] is True
+    assert doc["human_verdict"] == "confirmado"
 
 
 def test_backtick_fidelity_blocks_corrupted_filename(tmp_path: Path) -> None:

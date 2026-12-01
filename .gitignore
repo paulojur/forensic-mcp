@@ -39,7 +39,9 @@ agent/traces/
 bench_raw.json
 bench_raw.csv
 
-# Red de seguridad para fixtures de prueba y de interfaz
+# Red de seguridad para fixtures de prueba, interfaz y evidencia piloto documental
 !tests/fixtures/**
 !tests/**/*.dd
 !web/fixtures/**
+!docs/evidence/
+!docs/evidence/**

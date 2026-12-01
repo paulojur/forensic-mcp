@@ -185,13 +185,22 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    if args.non_interactive:
+    if args.non_interactive or session_doc["human_verdict"] in (
+        "bloqueado_fidelidad",
+        "bloqueado_no_verificable",
+    ):
         tinfo = session_doc.get("truncation_info")
         if isinstance(tinfo, dict) and tinfo.get("truncated") is True:
             print(
                 f"[!] Resultado truncado: se muestran {tinfo['shown']} de {tinfo['total']} entradas."
             )
-        print(session_doc["final_proposal"])
+        if session_doc.get("completeness_claim_guarded") and session_doc.get("model_proposal"):
+            print("\n[TEXTO ORIGINAL DEL MODELO]")
+            print(session_doc["model_proposal"])
+            print("\n[TEXTO REESCRITO POR EL HARNESS]")
+            print(session_doc["final_proposal"])
+        else:
+            print(session_doc["final_proposal"])
         print("\n" + format_provenance_block(session_doc["provenance_blocks"]))
 
     print(f"\n[*] Sesión guardada en: {session_file}")
