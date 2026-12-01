@@ -18,8 +18,10 @@ from forensic_mcp.agent import (
     OllamaClient,
     SourceHashVerificationError,
     build_model_messages,
+    classify_unbackticked_citations,
     default_terminal_approval,
-    guard_completeness_claim,
+    detect_completeness_claim,
+    format_terminal_review,
     handle_condition_a,
     load_system_prompt,
     parse_tool_calls,
@@ -518,17 +520,21 @@ def _list_directory_tool() -> list[ToolDescriptor]:
     ]
 
 
-def test_truncated_result_completeness_guard_and_terminal_banner(tmp_path: Path) -> None:
-    """Truncated result + completeness marker triggers guard, rewrites text, sets grounded=False, and shows banner."""
+def test_truncated_result_completeness_flag_no_rewrite_and_terminal_order(tmp_path: Path) -> None:
+    """'contiene los siguientes elementos' over truncated result emits advisory flag, no rewrite, no block, strict terminal order."""
     image_path = tmp_path / "ev" / "img.dd"
     image_path.parent.mkdir()
     image_path.write_bytes(b"\x00" * 64)
 
     entries = [
-        {"file_type": "regular_file", "is_deleted": False, "inode": str(i), "name": f"FILE{i}.TXT"}
+        {"file_type": "regular_file", "is_deleted": False, "inode": f"{100 + i}-128-3", "name": f"FILE{i}.TXT"}
         for i in range(46)
     ]
     outcome = _make_list_directory_outcome(entries, total_entries=46)
+    original_model_text = (
+        "El directorio raíz contiene los siguientes elementos:\n"
+        "* `FILE0.TXT` (inodo: 100-128-3)"
+    )
 
     replies = [
         {
@@ -540,7 +546,7 @@ def test_truncated_result_completeness_guard_and_terminal_banner(tmp_path: Path)
             "prompt_eval_count": 720,
             "eval_count": 30,
             "message": {
-                "content": "La lista de contenido del directorio raíz es la siguiente:\n- `FILE0.TXT`",
+                "content": original_model_text,
                 "tool_calls": [],
             },
         },
@@ -557,40 +563,93 @@ def test_truncated_result_completeness_guard_and_terminal_banner(tmp_path: Path)
             sessions_dir=tmp_path / "sessions",
             ollama_client=OllamaClient(transport=lambda _u, _p: replies.pop(0)),
             mcp_client=_MockMCPClient(_list_directory_tool(), [outcome]),
-            non_interactive=True,
+            approval_callback=lambda _p, _pr: ("confirmado", "Analista acepta vista parcial"),
         )
     )
 
-    assert doc["completeness_claim_guarded"] is True
-    assert "la siguiente" in doc["completeness_markers_matched"]
-    assert "Se muestran 10 de 46 entradas:" in doc["final_proposal"]
-    assert doc["grounded"] is False
-    assert doc["human_verdict"] == "bloqueado_completitud"
+    # Flagged as advisory, NOT rewritten, NOT blocked
+    assert doc["completeness_claim_flagged"] is True
+    assert "los siguientes" in doc["completeness_markers_matched"]
+    assert doc["final_proposal"] == original_model_text  # verbatim model text untouched
+    assert "model_proposal" not in doc
+    assert doc["guard_blocked"] is False
+    assert doc["exclude_from_results"] is False
+    assert doc["grounded"] is True
+    assert doc["human_verdict"] == "confirmado"
+    assert "100-128-3" in doc["formatting_notes"]
 
-    # Terminal approval screen prints exact truncation banner and BOTH labeled versions before prompt
-    out_buf = io.StringIO()
-    answers = iter(["s", "n", ""])  # says s first, then declines partial-view confirmation -> descartado
-    verdict, _note = default_terminal_approval(
-        doc["final_proposal"],
-        doc["provenance_blocks"],
-        input_fn=lambda _prompt: next(answers),
-        output_stream=out_buf,
+    # Strict terminal line order: [estado] -> [!] -> [verificación] -> propuesta
+    rendered = format_terminal_review(
+        proposal=doc["final_proposal"],
+        provenance_blocks=doc["provenance_blocks"],
         truncation_info=doc["truncation_info"],
-        completeness_guarded=True,
-        model_proposal=doc["model_proposal"],
+        completeness_flagged=doc["completeness_claim_flagged"],
+        formatting_notes=doc["formatting_notes"],
+        fidelity_violations=doc["fidelity_violations"],
+        unverifiable_tokens=doc["unverifiable_tokens"],
     )
-    rendered_screen = out_buf.getvalue()
-    assert "[!] Resultado truncado: se muestran 10 de 46 entradas." in rendered_screen
-    assert "[TEXTO ORIGINAL DEL MODELO]" in rendered_screen
-    assert "[TEXTO REESCRITO POR EL HARNESS]" in rendered_screen
-    assert doc["model_proposal"] in rendered_screen
-    assert rendered_screen.index("[!] Resultado truncado:") < rendered_screen.index("[TEXTO ORIGINAL DEL MODELO]")
-    assert rendered_screen.index("[TEXTO ORIGINAL DEL MODELO]") < rendered_screen.index("[TEXTO REESCRITO POR EL HARNESS]")
-    assert verdict == "descartado"
+    idx_estado = rendered.index("[estado] Se muestran 10 de 46 entradas (resultado truncado).")
+    idx_aviso = rendered.index("[!] El modelo afirma completitud sobre un resultado truncado.")
+    idx_verif = rendered.index("[verificación] OK: sin violaciones de fidelidad.")
+    idx_prop = rendered.index(original_model_text)
+    assert idx_estado < idx_aviso < idx_verif < idx_prop
 
 
-def test_unbackticked_corrupted_filename_blocked_as_unverifiable(tmp_path: Path) -> None:
-    """Plain prose without backticks citing 'ntlldr' over result with 'ntldr' blocks as unverifiable."""
+def test_exact_unbackticked_inode_not_blocked_and_recorded_in_formatting_notes(tmp_path: Path) -> None:
+    """Level 1: exact inode outside backticks is NOT blocked and is recorded in formatting_notes."""
+    image_path = tmp_path / "ev" / "img.dd"
+    image_path.parent.mkdir()
+    image_path.write_bytes(b"\x00" * 64)
+
+    entries = [
+        {"file_type": "regular_file", "is_deleted": False, "inode": "3662-128-3", "name": "ntldr"},
+        {"file_type": "regular_file", "is_deleted": False, "inode": "128-128-3", "name": "DETLOG.TXT"},
+    ]
+    outcome = _make_list_directory_outcome(entries, total_entries=2)
+
+    replies = [
+        {
+            "prompt_eval_count": 480,
+            "eval_count": 12,
+            "message": {"content": "", "tool_calls": [{"function": {"name": "list_directory", "arguments": {}}}]},
+        },
+        {
+            "prompt_eval_count": 620,
+            "eval_count": 25,
+            "message": {
+                "content": "* `DETLOG.TXT` (inodo: 128-128-3)\n* `ntldr` (inodo: 3662-128-3)",
+                "tool_calls": [],
+            },
+        },
+    ]
+
+    doc, _ = asyncio.run(
+        run_agent_session(
+            condition="C",
+            question="Lista el directorio raíz.",
+            image_path=image_path,
+            case_id="CASE-SIM",
+            source_id="SRC-SIM",
+            evidence_root=image_path.parent,
+            sessions_dir=tmp_path / "sessions",
+            ollama_client=OllamaClient(transport=lambda _u, _p: replies.pop(0)),
+            mcp_client=_MockMCPClient(_list_directory_tool(), [outcome]),
+            approval_callback=lambda _p, _pr: ("confirmado", "OK"),
+        )
+    )
+
+    assert doc["fidelity_violations"] == []
+    assert doc["fidelity_unverifiable"] is False
+    assert doc["guard_blocked"] is False
+    assert doc["exclude_from_results"] is False
+    assert doc["grounded"] is True
+    assert doc["human_verdict"] == "confirmado"
+    assert "128-128-3" in doc["formatting_notes"]
+    assert "3662-128-3" in doc["formatting_notes"]
+
+
+def test_unbackticked_corrupted_filename_hard_blocked_without_override(tmp_path: Path) -> None:
+    """Level 2: unbackticked name within edit distance <= 2 ('ntlldr' vs 'ntldr') is hard blocked with NO override."""
     image_path = tmp_path / "ev" / "img.dd"
     image_path.parent.mkdir()
     image_path.write_bytes(b"\x00" * 64)
@@ -618,12 +677,12 @@ def test_unbackticked_corrupted_filename_blocked_as_unverifiable(tmp_path: Path)
         },
     ]
 
-    callback_called = False
+    override_attempted = False
 
-    def _forbid_approval(_p: str, _pr: list[dict[str, Any]]) -> tuple[str, str]:
-        nonlocal callback_called
-        callback_called = True
-        return "confirmado", ""
+    def _forbid_override(_p: str, _toks: list[str]) -> tuple[str | None, str]:
+        nonlocal override_attempted
+        override_attempted = True
+        return "confirmado", "No debería llamarse"
 
     doc, _ = asyncio.run(
         run_agent_session(
@@ -637,17 +696,91 @@ def test_unbackticked_corrupted_filename_blocked_as_unverifiable(tmp_path: Path)
             sessions_dir=tmp_path / "sessions",
             ollama_client=OllamaClient(transport=lambda _u, _p: replies.pop(0)),
             mcp_client=_MockMCPClient(_list_directory_tool(), [outcome]),
-            approval_callback=_forbid_approval,  # type: ignore[arg-type]
+            override_callback=_forbid_override,  # type: ignore[arg-type]
         )
     )
 
-    assert doc["fidelity_violations"] == []
-    assert doc["fidelity_unverifiable"] is True
-    assert "ntlldr" in doc["unverifiable_tokens"]
+    assert "ntlldr" in doc["fidelity_violations"]
+    assert doc["guard_blocked"] is True
+    assert doc["exclude_from_results"] is True
+    assert doc["guard_block_reason"] is not None
     assert doc["grounded"] is False
-    assert doc["human_verdict"] == "bloqueado_no_verificable"
-    assert callback_called is False
+    assert doc["human_verdict"] == "bloqueado_fidelidad"
+    assert override_attempted is False
     assert not decisions_log.exists()
+
+
+def test_unmatched_unbackticked_token_blocks_with_mandatory_note_override(tmp_path: Path) -> None:
+    """Level 3: unmatched token outside backticks blocks by default, but allows explicit override with mandatory note."""
+    image_path = tmp_path / "ev" / "img.dd"
+    image_path.parent.mkdir()
+    image_path.write_bytes(b"\x00" * 64)
+    decisions_log = tmp_path / "decisions" / "decisions.jsonl"
+
+    entries = [
+        {"file_type": "regular_file", "is_deleted": False, "inode": "3662-128-3", "name": "ntldr"},
+        {"file_type": "regular_file", "is_deleted": False, "inode": "128-128-3", "name": "DETLOG.TXT"},
+    ]
+
+    def _run_once(override_cb: Any, session_id: str) -> dict[str, Any]:
+        outcome = _make_list_directory_outcome(entries, total_entries=2)
+        replies = [
+            {
+                "prompt_eval_count": 480,
+                "eval_count": 12,
+                "message": {"content": "", "tool_calls": [{"function": {"name": "list_directory", "arguments": {}}}]},
+            },
+            {
+                "prompt_eval_count": 620,
+                "eval_count": 25,
+                "message": {
+                    "content": "Además se menciona fantasma.exe junto a `ntldr`.",
+                    "tool_calls": [],
+                },
+            },
+        ]
+        doc, _ = asyncio.run(
+            run_agent_session(
+                condition="C",
+                question="Lista el directorio raíz.",
+                image_path=image_path,
+                case_id="CASE-SIM",
+                source_id="SRC-SIM",
+                session_id=session_id,
+                evidence_root=image_path.parent,
+                decisions_log_path=decisions_log,
+                sessions_dir=tmp_path / "sessions",
+                ollama_client=OllamaClient(transport=lambda _u, _p: replies.pop(0)),
+                mcp_client=_MockMCPClient(_list_directory_tool(), [outcome]),
+                override_callback=override_cb,
+            )
+        )
+        return doc
+
+    # 1. Override with empty note is rejected -> remains blocked & excluded
+    doc_empty_note = _run_once(lambda _p, _t: ("confirmado", "   "), "C-ov-empty")
+    assert doc_empty_note["fidelity_violations"] == []
+    assert doc_empty_note["fidelity_unverifiable"] is True
+    assert "fantasma.exe" in doc_empty_note["unverifiable_tokens"]
+    assert doc_empty_note["guard_blocked"] is True
+    assert doc_empty_note["exclude_from_results"] is True
+    assert doc_empty_note["human_verdict"] == "bloqueado_no_verificable"
+    assert not decisions_log.exists()
+
+    # 2. Explicit override with mandatory note succeeds and writes to unified decisions.jsonl
+    doc_overridden = _run_once(
+        lambda _p, _t: ("confirmado", "Referencia contextual del perito, no artefacto del disco"),
+        "C-ov-valid",
+    )
+    assert doc_overridden["fidelity_unverifiable"] is True
+    assert doc_overridden["fidelity_override"] is True
+    assert doc_overridden["guard_blocked"] is False
+    assert doc_overridden["exclude_from_results"] is False
+    assert doc_overridden["human_verdict"] == "confirmado"
+    assert doc_overridden["decision_record"] is not None
+    assert "[OVERRIDE NO VERIFICABLE]" in doc_overridden["decision_record"]["analyst_note"]
+    is_valid, _msg, failed_idx = verify_chain(decisions_log)
+    assert is_valid is True and failed_idx == 0
 
 
 def test_fidelity_validator_session_scope_t2_cited_in_t5(tmp_path: Path) -> None:
@@ -848,7 +981,7 @@ def test_backtick_fidelity_approves_literal_match(tmp_path: Path) -> None:
     )
 
     assert doc["fidelity_violations"] == []
-    assert doc["completeness_claim_guarded"] is False
+    assert doc["completeness_claim_flagged"] is False
     assert doc["grounded"] is True
     assert doc["human_verdict"] == "confirmado"
     assert doc["decision_record"] is not None

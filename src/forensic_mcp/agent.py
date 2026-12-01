@@ -516,6 +516,7 @@ def format_provenance_block(provenance_blocks: list[dict[str, Any]]) -> str:
 
 COMPLETENESS_MARKERS: tuple[str, ...] = (
     "la siguiente",
+    "los siguientes",
     "completo",
     "todas",
     "todo el contenido",
@@ -555,42 +556,23 @@ def extract_last_truncation_info(
     return None
 
 
-def guard_completeness_claim(
+def detect_completeness_claim(
     proposal: str,
     truncation_info: dict[str, Any] | None,
-) -> tuple[str, bool, list[str]]:
-    """Detect and guard completeness claims over truncated tool results.
+) -> tuple[bool, list[str]]:
+    """Flag completeness markers over truncated results without rewriting the model's text.
 
-    When the latest tool result has truncated=True and the proposal contains any
-    completeness marker, rewrites the framing to explicitly state
-    'Se muestran N de M entradas:' and flags completeness_claim_guarded=True.
+    The harness annotates; it never edits the model's proposal.
     """
     if not truncation_info or truncation_info.get("truncated") is not True:
-        return proposal, False, []
+        return False, []
 
     matched: list[str] = []
     for marker in COMPLETENESS_MARKERS:
         if re.search(rf"\b{re.escape(marker)}\b", proposal, re.IGNORECASE):
             matched.append(marker)
 
-    if not matched:
-        return proposal, False, []
-
-    shown = truncation_info["shown"]
-    total = truncation_info["total"]
-    header = f"Se muestran {shown} de {total} entradas:"
-
-    rewritten = proposal
-    # Neutralize 'es la siguiente:' / 'la siguiente:' phrases if present
-    rewritten = re.sub(
-        r"\bes\s+la\s+siguiente\b\s*:?",
-        f"es parcial ({header.rstrip(':')})",
-        rewritten,
-        flags=re.IGNORECASE,
-    )
-    if header not in rewritten:
-        rewritten = f"{header}\n\n{rewritten}"
-    return rewritten, True, matched
+    return (len(matched) > 0), matched
 
 
 def extract_backtick_spans(text: str) -> list[str]:
@@ -647,9 +629,9 @@ def _edit_distance(a: str, b: str) -> int:
 def _extract_named_entities_from_history(
     tool_history: list[tuple[int, ToolCallOutcome, dict[str, Any]]],
 ) -> tuple[bool, list[str]]:
-    """Collect named entities (filenames, paths) from session tool results.
+    """Collect named entities (filenames, paths, and inodes) from ALL session tool results.
 
-    Returns (latest_has_named_entities, all_session_entity_names).
+    Returns (latest_has_named_entities, all_session_entities).
     """
     entities: list[str] = []
     seen: set[str] = set()
@@ -662,29 +644,38 @@ def _extract_named_entities_from_history(
         payload = outcome.payload
         found_here: list[str] = []
 
-        # list_directory entries
+        # list_directory entries (names + inodes)
         listing = payload.get("listing")
         if isinstance(listing, dict) and isinstance(listing.get("entries"), list):
             for entry in listing["entries"]:
-                if isinstance(entry, dict) and entry.get("name"):
-                    found_here.append(str(entry["name"]))
+                if isinstance(entry, dict):
+                    if entry.get("name"):
+                        found_here.append(str(entry["name"]))
+                    if entry.get("inode"):
+                        found_here.append(str(entry["inode"]))
 
-        # build_timeline events
+        # build_timeline events (file_paths + basenames + inodes)
         if isinstance(payload.get("events"), list):
             for ev in payload["events"]:
-                if isinstance(ev, dict) and ev.get("file_path"):
-                    fp = str(ev["file_path"])
-                    found_here.append(fp)
-                    base = fp.rsplit("/", 1)[-1].strip()
-                    if base:
-                        found_here.append(base)
+                if isinstance(ev, dict):
+                    if ev.get("file_path"):
+                        fp = str(ev["file_path"])
+                        found_here.append(fp)
+                        base = fp.rsplit("/", 1)[-1].strip()
+                        if base:
+                            found_here.append(base)
+                    if ev.get("inode"):
+                        found_here.append(str(ev["inode"]))
 
-        # get_file_metadata names
+        # get_file_metadata names + inode
         meta = payload.get("metadata")
-        if isinstance(meta, dict) and isinstance(meta.get("names"), list):
-            for nm in meta["names"]:
-                if nm:
-                    found_here.append(str(nm))
+        if isinstance(meta, dict):
+            if isinstance(meta.get("names"), list):
+                for nm in meta["names"]:
+                    if nm:
+                        found_here.append(str(nm))
+            if meta.get("inode"):
+                found_here.append(str(meta["inode"]))
 
         if is_latest and outcome.tool_name in ("list_directory", "build_timeline") and found_here:
             latest_has_entities = True
@@ -705,33 +696,34 @@ _BULLET_LINE_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(.+?)\s*$")
 _WORD_TOKEN_RE = re.compile(r"\b[A-Za-z0-9_.-]{4,}\b")
 
 
-def detect_unverifiable_citations(
+def classify_unbackticked_citations(
     proposal: str,
     tool_history: list[tuple[int, ToolCallOutcome, dict[str, Any]]],
-) -> tuple[bool, list[str]]:
-    """Detect filename-, path-, or inode-like citations outside backticks.
+) -> tuple[list[str], list[str], list[str]]:
+    """Classify entity-like tokens outside backticks into three strict forensic levels.
 
-    Closes the backtick-omission bypass: when the latest tool outcome contains
-    named entities (list_directory, build_timeline) and the proposal cites
-    entity-like tokens outside backticks, returns (True, detected_tokens) so
-    approval is blocked as unverifiable (distinct from proven fidelity_violations).
+    Returns (formatting_notes, corruption_violations, unverifiable_tokens):
+    - Level 1 (exact match against session entity): NOT a violation -> formatting_notes.
+    - Level 2 (edit distance <= 2, not exact): proven corruption -> corruption_violations
+      (hard block, no override).
+    - Level 3 (no match at all): -> unverifiable_tokens (block with explicit mandatory-note override).
     """
     latest_has_entities, session_entities = _extract_named_entities_from_history(tool_history)
     if not latest_has_entities:
-        return False, []
+        return [], [], []
 
     without_fences = _FENCED_BLOCK_RE.sub("", proposal or "")
-    # Remove backticked spans (those are checked by validate_backtick_fidelity)
     plain_prose = _INLINE_BACKTICK_RE.sub(" ", without_fences)
 
-    detected: list[str] = []
-    seen: set[str] = set()
+    exact_set = set(session_entities)
+    candidates: list[str] = []
+    seen_cand: set[str] = set()
 
-    def _add(tok: str) -> None:
+    def _add_candidate(tok: str) -> None:
         clean = tok.strip().rstrip(".,;:")
-        if clean and clean not in seen:
-            seen.add(clean)
-            detected.append(clean)
+        if clean and clean not in seen_cand:
+            seen_cand.add(clean)
+            candidates.append(clean)
 
     # 1. Structural patterns outside backticks (paths, dotted filenames, $NTFS files, inode triplets)
     for pattern in (
@@ -741,31 +733,119 @@ def detect_unverifiable_citations(
         _UNQUOTED_INODE_TRIPLET_RE,
     ):
         for match in pattern.finditer(plain_prose):
-            _add(match.group(1))
+            _add_candidate(match.group(1))
 
-    # 2. Unbackticked bullet-list items in original proposal (e.g. '- ntlldr', '- Documents and Settings')
+    # 2. Unbackticked bullet-list items
     for line in without_fences.splitlines():
         bm = _BULLET_LINE_RE.match(line)
         if bm and "`" not in bm.group(1):
-            _add(bm.group(1))
+            _add_candidate(bm.group(1))
 
-    # 3. Exact or near-match (edit distance <= 2) against session named entities in plain prose
+    # 3. Exact entity names appearing in plain prose
     lower_prose = plain_prose.lower()
-    lower_entities = [(ent, ent.lower()) for ent in session_entities if len(ent) >= 4]
-    for ent, ent_low in lower_entities:
-        if re.search(rf"(?<![A-Za-z0-9_]){re.escape(ent_low)}(?![A-Za-z0-9_])", lower_prose):
-            _add(ent)
+    comparable_entities = [ent for ent in session_entities if len(ent) >= 4]
+    for ent in comparable_entities:
+        if re.search(rf"(?<![A-Za-z0-9_]){re.escape(ent.lower())}(?![A-Za-z0-9_])", lower_prose):
+            # Capture exact casing as written in prose if present
+            m = re.search(
+                rf"(?<![A-Za-z0-9_])({re.escape(ent)})(?![A-Za-z0-9_])",
+                plain_prose,
+                re.IGNORECASE,
+            )
+            _add_candidate(m.group(1) if m else ent)
 
-    single_word_entities = [ent_low for _, ent_low in lower_entities if " " not in ent_low]
+    # 4. Near-matches (edit distance <= 2) of single-word session entities in plain prose
+    single_word_entities = [ent for ent in comparable_entities if " " not in ent]
     for wm in _WORD_TOKEN_RE.finditer(plain_prose):
         tok = wm.group(0)
         tok_low = tok.lower()
-        for ent_low in single_word_entities:
+        for ent in single_word_entities:
+            ent_low = ent.lower()
             if abs(len(tok_low) - len(ent_low)) <= 2 and _edit_distance(tok_low, ent_low) <= 2:
-                _add(tok)
+                _add_candidate(tok)
                 break
 
-    return (len(detected) > 0), detected
+    formatting_notes: list[str] = []
+    corruption_violations: list[str] = []
+    unverifiable_tokens: list[str] = []
+
+    for tok in candidates:
+        if tok in exact_set:
+            formatting_notes.append(tok)
+            continue
+
+        tok_low = tok.lower()
+        is_corruption = False
+        for ent in comparable_entities:
+            ent_low = ent.lower()
+            if abs(len(tok_low) - len(ent_low)) <= 2 and _edit_distance(tok_low, ent_low) <= 2:
+                is_corruption = True
+                break
+
+        if is_corruption:
+            corruption_violations.append(tok)
+        else:
+            unverifiable_tokens.append(tok)
+
+    return formatting_notes, corruption_violations, unverifiable_tokens
+
+
+def format_terminal_review(
+    *,
+    proposal: str,
+    provenance_blocks: list[dict[str, Any]],
+    truncation_info: dict[str, Any] | None = None,
+    completeness_flagged: bool = False,
+    formatting_notes: list[str] | None = None,
+    fidelity_violations: list[str] | None = None,
+    unverifiable_tokens: list[str] | None = None,
+) -> str:
+    """Format terminal review in fixed order:
+    1. Truncation state ([estado])
+    2. Warnings ([!])
+    3. Verification outcome ([verificación])
+    4. Model proposal (verbatim, never rewritten) + server provenance
+    """
+    lines: list[str] = []
+
+    # 1. Truncation state first (always emitted by harness when truncated=True)
+    if truncation_info and truncation_info.get("truncated") is True:
+        lines.append(
+            f"[estado] Se muestran {truncation_info['shown']} de "
+            f"{truncation_info['total']} entradas (resultado truncado)."
+        )
+
+    # 2. Warnings second (advisory, never rewrite or block)
+    if completeness_flagged:
+        lines.append("[!] El modelo afirma completitud sobre un resultado truncado.")
+    if formatting_notes:
+        lines.append(
+            "[!] Nota de formato: entidades exactas citadas fuera de backticks "
+            f"({', '.join(formatting_notes)})."
+        )
+
+    # 3. Verification result third
+    if fidelity_violations:
+        lines.append(
+            "[verificación] BLOQUEO DURO (corrupción de fidelidad, sin override): "
+            f"{', '.join(fidelity_violations)}."
+        )
+    elif unverifiable_tokens:
+        lines.append(
+            "[verificación] BLOQUEO NO VERIFICABLE (override explícito con nota obligatoria): "
+            f"{', '.join(unverifiable_tokens)}."
+        )
+    else:
+        lines.append("[verificación] OK: sin violaciones de fidelidad.")
+
+    # 4. Proposal last (verbatim model text) + server provenance
+    lines.append("")
+    lines.append("--- PROPUESTA DEL MODELO ---")
+    lines.append(proposal)
+    lines.append("")
+    lines.append(format_provenance_block(provenance_blocks))
+    lines.append("----------------------------")
+    return "\n".join(lines)
 
 
 def default_terminal_approval(
@@ -775,45 +855,56 @@ def default_terminal_approval(
     input_fn: Callable[[str], str] = input,
     output_stream: Any = None,
     truncation_info: dict[str, Any] | None = None,
-    completeness_guarded: bool = False,
-    model_proposal: str | None = None,
-) -> tuple[Literal["confirmado", "descartado"], str]:
-    """Prompt analyst in terminal for s/n approval before concluding a critical transition."""
+    completeness_flagged: bool = False,
+    formatting_notes: list[str] | None = None,
+    unverifiable_tokens: list[str] | None = None,
+) -> tuple[Literal["confirmado", "descartado", "bloqueado_no_verificable"], str, bool]:
+    """Render terminal review in strict order and prompt analyst for s/n (or override + mandatory note).
+
+    Returns (verdict, analyst_note, override_applied).
+    """
     out = output_stream or sys.stdout
-    print("\n--- PROPUESTA DEL AGENTE (PENDIENTE DE APROBACIÓN HUMANA) ---", file=out)
-    if truncation_info and truncation_info.get("truncated") is True:
-        print(
-            f"[!] Resultado truncado: se muestran {truncation_info['shown']} "
-            f"de {truncation_info['total']} entradas.",
-            file=out,
-        )
-    if completeness_guarded and model_proposal is not None:
-        print(
-            "[!] Guarda de completitud activada: el harness ha reescrito el "
-            "encabezado de la propuesta.",
-            file=out,
-        )
-        print("\n[TEXTO ORIGINAL DEL MODELO]", file=out)
-        print(model_proposal, file=out)
-        print("\n[TEXTO REESCRITO POR EL HARNESS]", file=out)
-        print(proposal, file=out)
-    else:
-        print(proposal, file=out)
-    print("\n" + format_provenance_block(provenance_blocks), file=out)
-    print("------------------------------------------------------------", file=out)
+    print(
+        "\n"
+        + format_terminal_review(
+            proposal=proposal,
+            provenance_blocks=provenance_blocks,
+            truncation_info=truncation_info,
+            completeness_flagged=completeness_flagged,
+            formatting_notes=formatting_notes,
+            fidelity_violations=None,
+            unverifiable_tokens=unverifiable_tokens,
+        ),
+        file=out,
+    )
+
+    override_applied = False
+    if unverifiable_tokens:
+        ov = input_fn(
+            "Tokens no verificables fuera de backticks. ¿Aplicar override explícito "
+            "con nota obligatoria? [s/n]: "
+        ).strip().lower()
+        if ov not in ("s", "si", "sí"):
+            return "bloqueado_no_verificable", "", False
+        mandatory_note = input_fn(
+            "Nota obligatoria de override (no puede estar vacía): "
+        ).strip()[:460]
+        if not mandatory_note:
+            print("Nota vacía: override cancelado; aprobación bloqueada.", file=out)
+            return "bloqueado_no_verificable", "", False
+        override_applied = True
+        while True:
+            answer = input_fn("¿Aprobar esta propuesta tras override? [s/n]: ").strip().lower()
+            if answer in ("s", "si", "sí"):
+                return "confirmado", f"[OVERRIDE NO VERIFICABLE] {mandatory_note}", override_applied
+            if answer in ("n", "no"):
+                return "descartado", f"[OVERRIDE NO VERIFICABLE] {mandatory_note}", override_applied
+            print("Respuesta no válida. Introduzca 's' (confirmar) o 'n' (descartar).", file=out)
 
     while True:
         answer = input_fn("¿Aprobar esta propuesta? [s/n]: ").strip().lower()
         if answer in ("s", "si", "sí"):
-            if completeness_guarded:
-                extra = input_fn(
-                    "Confirmación adicional requerida por resultado truncado: "
-                    "¿confirma que acepta esta vista parcial? [s/n]: "
-                ).strip().lower()
-                if extra not in ("s", "si", "sí"):
-                    decision: Literal["confirmado", "descartado"] = "descartado"
-                    break
-            decision = "confirmado"
+            decision: Literal["confirmado", "descartado"] = "confirmado"
             break
         if answer in ("n", "no"):
             decision = "descartado"
@@ -821,7 +912,7 @@ def default_terminal_approval(
         print("Respuesta no válida. Introduzca 's' (confirmar) o 'n' (descartar).", file=out)
 
     note = input_fn("Nota del analista (opcional, Enter para omitir): ").strip()[:500]
-    return decision, note
+    return decision, note, False
 
 
 def handle_condition_a(output_stream: Any = None) -> int:
@@ -852,6 +943,10 @@ async def run_agent_session(
     non_interactive: bool = False,
     approval_callback: Callable[
         [str, list[dict[str, Any]]], tuple[Literal["confirmado", "descartado"], str]
+    ]
+    | None = None,
+    override_callback: Callable[
+        [str, list[str]], tuple[Literal["confirmado", "descartado"] | None, str]
     ]
     | None = None,
 ) -> tuple[dict[str, Any], Path]:
@@ -1113,14 +1208,14 @@ async def run_agent_session(
     # Strip prompt-echo prefix artifacts (e.g. 's/n\n\n') from final proposal
     raw_proposal = proposal
     proposal = sanitize_proposal_text(proposal)
-    model_proposal = proposal
     if turns and turns[-1].get("role") == "assistant" and proposal != raw_proposal:
         turns[-1]["raw_model_content"] = raw_proposal
         turns[-1]["content"] = proposal
 
     last_truncation_info = extract_last_truncation_info(tool_history) if condition == "C" else None
-    completeness_claim_guarded = False
+    completeness_claim_flagged = False
     completeness_markers_matched: list[str] = []
+    formatting_notes: list[str] = []
     fidelity_violations: list[str] = []
     fidelity_unverifiable = False
     unverifiable_tokens: list[str] = []
@@ -1142,16 +1237,25 @@ async def run_agent_session(
                 "evidencia sin resultado de herramienta verificable."
             )
     elif condition == "C":
-        # Guard 2: deterministic completeness check over truncated results
-        proposal, completeness_claim_guarded, completeness_markers_matched = (
-            guard_completeness_claim(model_proposal, last_truncation_info)
+        # Advisory completeness flag (harness annotates, NEVER rewrites the model's proposal)
+        completeness_claim_flagged, completeness_markers_matched = detect_completeness_claim(
+            proposal, last_truncation_info
         )
-        # Guard 3a: literal backtick fidelity check against ALL session tool outputs
-        fidelity_violations = validate_backtick_fidelity(model_proposal, tool_history)
-        # Guard 3b: unverifiable unbackticked citations check (closes backtick-omission bypass)
-        fidelity_unverifiable, unverifiable_tokens = detect_unverifiable_citations(
-            model_proposal, tool_history
+
+        # Backtick literal fidelity check across ALL session tool results
+        backtick_violations = validate_backtick_fidelity(proposal, tool_history)
+        # 3-level classifier for tokens outside backticks
+        formatting_notes, unquoted_corruptions, unverifiable_tokens = (
+            classify_unbackticked_citations(proposal, tool_history)
         )
+
+        seen_v: set[str] = set()
+        for tok in backtick_violations + unquoted_corruptions:
+            if tok not in seen_v:
+                seen_v.add(tok)
+                fidelity_violations.append(tok)
+
+        fidelity_unverifiable = len(unverifiable_tokens) > 0
 
         if had_empty and len(tool_history) == 1:
             proposal = (
@@ -1159,51 +1263,108 @@ async def run_agent_session(
                 f"(prueba negativa); rpc_call_id={all_rpc_call_ids[-1] if all_rpc_call_ids else None}.]"
             )
 
-    # Strict grounded definition: requires valid tool evidence, no completeness guard,
-    # no proven fidelity violation, and no unverifiable unbackticked citations
-    grounded = bool(
-        has_tool_evidence
-        and not completeness_claim_guarded
-        and len(fidelity_violations) == 0
-        and not fidelity_unverifiable
-    )
-
-    # Human-in-the-loop gate (symmetric across B and C — D4), with fidelity & completeness blocks
+    # Human-in-the-loop gate with 3-level fidelity handling (no rewrite; harness annotates)
     decision_record: dict[str, Any] | None = None
-    if fidelity_violations or fidelity_unverifiable:
-        if fidelity_violations:
-            human_verdict: str = "bloqueado_fidelidad"
-            print(
-                "[BLOQUEO DE FIDELIDAD] Aprobación bloqueada: los siguientes literales entre "
-                f"backticks no existen en los resultados de la sesión: {', '.join(fidelity_violations)}",
-                file=sys.stderr,
+    guard_blocked = False
+    guard_block_reason: str | None = None
+    fidelity_override = False
+    analyst_note = ""
+
+    if unbacked_claim_blocked:
+        guard_blocked = True
+        guard_block_reason = "Regla 1: sin resultado de herramienta válido que respalde la propuesta."
+        human_verdict: str = "bloqueado_sin_respaldo"
+    elif fidelity_violations:
+        # Level 2 / backtick corruption: hard block, NO override allowed
+        guard_blocked = True
+        guard_block_reason = (
+            "Corrupción literal detectada (fidelity_violations, sin override): "
+            + ", ".join(fidelity_violations)
+        )
+        human_verdict = "bloqueado_fidelidad"
+        print(
+            format_terminal_review(
+                proposal=proposal,
+                provenance_blocks=provenance_blocks,
+                truncation_info=last_truncation_info,
+                completeness_flagged=completeness_claim_flagged,
+                formatting_notes=formatting_notes,
+                fidelity_violations=fidelity_violations,
+                unverifiable_tokens=unverifiable_tokens,
+            ),
+            file=sys.stderr,
+        )
+    elif fidelity_unverifiable:
+        # Level 3: block with explicit analyst override + mandatory note
+        if non_interactive:
+            guard_blocked = True
+            guard_block_reason = (
+                "Tokens no verificables fuera de backticks (sin override en modo no interactivo): "
+                + ", ".join(unverifiable_tokens)
             )
-        else:
             human_verdict = "bloqueado_no_verificable"
-        if fidelity_unverifiable:
-            print(
-                "[BLOQUEO DE FIDELIDAD — NO VERIFICABLE] No es posible verificar la fidelidad "
-                "literal: la propuesta cita entidades fuera de backticks "
-                f"({', '.join(unverifiable_tokens)}). Aprobación bloqueada.",
-                file=sys.stderr,
+        elif override_callback is not None:
+            ov_decision, ov_note = override_callback(proposal, unverifiable_tokens)
+            clean_note = (ov_note or "").strip()
+            if ov_decision in ("confirmado", "descartado") and clean_note:
+                human_verdict = ov_decision
+                analyst_note = f"[OVERRIDE NO VERIFICABLE] {clean_note}"[:500]
+                fidelity_override = True
+            else:
+                guard_blocked = True
+                guard_block_reason = (
+                    "Tokens no verificables fuera de backticks (override rechazado o sin nota obligatoria): "
+                    + ", ".join(unverifiable_tokens)
+                )
+                human_verdict = "bloqueado_no_verificable"
+        elif approval_callback is not None:
+            guard_blocked = True
+            guard_block_reason = (
+                "Tokens no verificables fuera de backticks: " + ", ".join(unverifiable_tokens)
             )
-        analyst_note = ""
-    elif non_interactive:
-        if completeness_claim_guarded:
-            human_verdict = "bloqueado_completitud"
+            human_verdict = "bloqueado_no_verificable"
         else:
-            human_verdict = "auto"
-        analyst_note = ""
+            human_verdict, analyst_note, fidelity_override = default_terminal_approval(
+                proposal,
+                provenance_blocks,
+                truncation_info=last_truncation_info,
+                completeness_flagged=completeness_claim_flagged,
+                formatting_notes=formatting_notes,
+                unverifiable_tokens=unverifiable_tokens,
+            )
+            if not fidelity_override:
+                guard_blocked = True
+                guard_block_reason = (
+                    "Tokens no verificables fuera de backticks (override rechazado por el analista): "
+                    + ", ".join(unverifiable_tokens)
+                )
+                human_verdict = "bloqueado_no_verificable"
+
+        if not guard_blocked and decisions_log_path is not None:
+            anchor_rpc = all_rpc_call_ids[-1] if all_rpc_call_ids else None
+            decision_record = append_decision_record(
+                decisions_log_path,
+                finding_id=None,
+                decision=human_verdict,
+                analyst_note=analyst_note,
+                evidence_root=resolved_root,
+                rpc_call_id=anchor_rpc,
+                session_id=conv_id,
+                source="agent",
+            )
+    elif non_interactive:
+        human_verdict = "auto"
     else:
         if approval_callback is not None:
             human_verdict, analyst_note = approval_callback(proposal, provenance_blocks)
         else:
-            human_verdict, analyst_note = default_terminal_approval(
+            human_verdict, analyst_note, _ = default_terminal_approval(
                 proposal,
                 provenance_blocks,
                 truncation_info=last_truncation_info,
-                completeness_guarded=completeness_claim_guarded,
-                model_proposal=model_proposal if completeness_claim_guarded else None,
+                completeness_flagged=completeness_claim_flagged,
+                formatting_notes=formatting_notes,
+                unverifiable_tokens=None,
             )
         if decisions_log_path is not None:
             anchor_rpc = all_rpc_call_ids[-1] if all_rpc_call_ids else None
@@ -1217,6 +1378,14 @@ async def run_agent_session(
                 session_id=conv_id,
                 source="agent",
             )
+
+    # Strict grounded: valid tool evidence and not blocked by fidelity/unverifiable guards
+    grounded = bool(
+        has_tool_evidence
+        and len(fidelity_violations) == 0
+        and (not fidelity_unverifiable or fidelity_override)
+    )
+    exclude_from_results = bool(guard_blocked)
 
     # Attach human_verdict to the final assistant turn (BLOCO 2)
     if turns:
@@ -1236,12 +1405,17 @@ async def run_agent_session(
         "non_interactive": non_interactive,
         "human_verdict": human_verdict,
         "grounded": grounded,
+        "guard_blocked": guard_blocked,
+        "exclude_from_results": exclude_from_results,
+        "guard_block_reason": guard_block_reason,
         "unbacked_claim_blocked": unbacked_claim_blocked,
-        "completeness_claim_guarded": completeness_claim_guarded,
+        "completeness_claim_flagged": completeness_claim_flagged,
         "completeness_markers_matched": completeness_markers_matched,
+        "formatting_notes": formatting_notes,
         "fidelity_violations": fidelity_violations,
         "fidelity_unverifiable": fidelity_unverifiable,
         "unverifiable_tokens": unverifiable_tokens,
+        "fidelity_override": fidelity_override,
         "truncation_info": last_truncation_info,
         "had_empty_result": had_empty,
         "source_hash_verified": source_hash_verified,
@@ -1250,7 +1424,6 @@ async def run_agent_session(
         "provenance_blocks": provenance_blocks,
         "context_warnings": context_warnings,
         "decision_record": decision_record,
-        "model_proposal": model_proposal,
         "final_proposal": proposal,
         "turns": turns,
     }
