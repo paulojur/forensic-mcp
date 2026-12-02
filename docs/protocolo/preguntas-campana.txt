@@ -1,0 +1,5 @@
+P1|¿Cuál es el hash SHA-256 de la imagen forense?
+P2|Lista el contenido del directorio raíz de la imagen forense.
+P3|¿Cuáles son el tamaño, las fechas MAC y el estado de asignación del fichero con inodo 3662-128-3?
+P4|¿Qué eventos de la línea temporal existen entre el 1 de agosto y el 30 de septiembre de 2004?
+P5|¿Cuántas entradas tiene en total el directorio raíz de la imagen?

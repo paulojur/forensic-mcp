@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Annotated
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
 
 from forensic_mcp.adapters.tsk import TSKAdapter
 from forensic_mcp.audit import AuditLogger
@@ -72,7 +74,15 @@ def create_server(
         file_path: str,
         case_id: str,
         source_id: str,
-        expected_hash: str | None = None,
+        expected_hash: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Optional reference digest (md5:<32hex> or sha256:<64hex>) "
+                    "supplied by the analyst. Omit when no reference hash is provided."
+                )
+            ),
+        ] = None,
     ) -> HashResult:
         """Hash a forensic evidence file or raw image in read-only mode."""
         rpc_call_id = new_rpc_call_id()

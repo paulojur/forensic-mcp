@@ -45,3 +45,4 @@ bench_raw.csv
 !web/fixtures/**
 !docs/evidence/
 !docs/evidence/**
+campaign/
