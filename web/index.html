@@ -1,11 +1,13 @@
 <!DOCTYPE html>
 <html lang="es">
+
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Panel de Revisión Pericial Forense</title>
   <link rel="stylesheet" href="styles.css">
 </head>
+
 <body>
   <header class="topbar">
     <div class="topbar-brand">
@@ -42,7 +44,7 @@
         </div>
       </div>
       <div class="conversation-footer">
-        <input type="text" disabled placeholder="Canal inactivo en v0.4.0" class="input-disabled">
+        <input type="text" disabled placeholder="Canal inactivo en v0.5.1" class="input-disabled">
       </div>
     </section>
 
@@ -87,12 +89,30 @@
         <details class="prov-guide">
           <summary>Guía de lectura de la procedencia</summary>
           <dl class="prov-guide-list">
-            <div><dt>case_id</dt><dd>identificador del caso pericial.</dd></div>
-            <div><dt>source_id</dt><dd>soporte o fuente física de la evidencia.</dd></div>
-            <div><dt>hash</dt><dd>SHA-256 de la imagen de origen, nunca de un fichero individual.</dd></div>
-            <div><dt>inodo_ruta</dt><dd>localizador del artefacto dentro de la imagen, por inodo y partición.</dd></div>
-            <div><dt>timestamp_utc</dt><dd>instante en que se ejecutó el análisis, no la fecha del artefacto.</dd></div>
-            <div><dt>rpc_call_id</dt><dd>identificador de la llamada, correlacionable 1:1 con el registro de auditoría.</dd></div>
+            <div>
+              <dt>case_id</dt>
+              <dd>identificador del caso pericial.</dd>
+            </div>
+            <div>
+              <dt>source_id</dt>
+              <dd>soporte o fuente física de la evidencia.</dd>
+            </div>
+            <div>
+              <dt>hash</dt>
+              <dd>SHA-256 de la imagen de origen, nunca de un fichero individual.</dd>
+            </div>
+            <div>
+              <dt>inodo_ruta</dt>
+              <dd>localizador del artefacto dentro de la imagen, por inodo y partición.</dd>
+            </div>
+            <div>
+              <dt>timestamp_utc</dt>
+              <dd>instante en que se ejecutó el análisis, no la fecha del artefacto.</dd>
+            </div>
+            <div>
+              <dt>rpc_call_id</dt>
+              <dd>identificador de la llamada, correlacionable 1:1 con el registro de auditoría.</dd>
+            </div>
           </dl>
           <p class="prov-guide-note">
             La fecha de 2004 que aparece en los eventos es la del artefacto.
@@ -107,5 +127,5 @@
 
   <script src="app.js"></script>
 </body>
-</html>
 
+</html>
