@@ -1,0 +1,28 @@
+evtexport 20200926
+
+Event number			: 1
+Creation time			: Aug 19, 2004 16:58:52 UTC
+Written time			: Aug 19, 2004 16:59:22 UTC
+Event type			: Information event (4)
+Computer name			: DEMOHOST
+Source name			: Serial
+Event category			: 0
+Event identifier		: 0x40060002 (1074135042)
+Number of strings		: 2
+String: 1			: \Device\Serial0
+String: 2			: \Device\Serial0
+
+Event number			: 2
+Creation time			: Aug 27, 2004 15:10:02 UTC
+Written time			: Aug 27, 2004 15:10:02 UTC
+Event type			: Information event (4)
+User security identifier	: S-1-5-18
+Computer name			: DEMOHOST
+Source name			: Autochk
+Event category			: 0
+Event identifier		: 0x400003f0 (1073742832)
+Number of strings		: 1
+String: 1			: Converting drive to NTFS...
+Total disk space:               4755208 KB
+Free space on volume:           4130988 KB
+

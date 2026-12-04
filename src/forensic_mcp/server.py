@@ -588,6 +588,8 @@ def create_server(
                 limit=limit,
                 offset=offset,
                 source_hash=source_hash,
+                evidence_root=resolved_root,
+                catalog=catalog,
                 tsk_adapter=adapter,
                 path_resolver=path_resolver,
                 rpc_call_id=rpc_call_id,

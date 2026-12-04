@@ -6,9 +6,10 @@ import hashlib
 import re
 from pathlib import Path
 from types import MappingProxyType
-from typing import Callable, Mapping
+from typing import Callable, Mapping, Sequence
 
 from forensic_mcp.adapters.tsk import TSKAdapter
+from forensic_mcp.catalog import Catalog, load_catalog, run_catalog_script_execution
 from forensic_mcp.models import (
     ActivityLogEntry,
     ActivityLogResult,
@@ -49,6 +50,33 @@ _INST_START_RE = re.compile(
 )
 _INST_PREFIX_RE = re.compile(r"^([A-Za-z][A-Za-z0-9 _-]{0,40}):\s*(.*)$")
 _INST_TIME_RE = re.compile(r"^(\d{2}:\d{2}:\d{2})\b")
+
+_EVT_MAGIC = b"LfLe"
+_EVT_RECORD_START_RE = re.compile(r"^Event number\t*:\s*(\d+)\s*$")
+_EVT_HEADER_RE = re.compile(
+    r"^(Creation time|Written time|Event type|User security identifier|"
+    r"Computer name|Source name|Event category|Event identifier|"
+    r"Number of strings|Data)\t*:\s*(.*)$"
+)
+_EVT_STRING_RE = re.compile(r"^String:\s*(\d+)\t*:\s*(.*)$")
+_EVT_UTC_RE = re.compile(
+    r"^([A-Z][a-z]{2})\s+(\d{1,2}),\s*(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+UTC$"
+)
+_MONTHS = {
+    "Jan": 1,
+    "Feb": 2,
+    "Mar": 3,
+    "Apr": 4,
+    "May": 5,
+    "Jun": 6,
+    "Jul": 7,
+    "Aug": 8,
+    "Sep": 9,
+    "Oct": 10,
+    "Nov": 11,
+    "Dec": 12,
+}
+_DEFAULT_CATALOG_PATH = Path(__file__).resolve().parents[3] / "config" / "scripts.catalog.json"
 
 
 def decode_text_log(data: bytes, *, rpc_call_id: str = "") -> tuple[str, str]:
@@ -347,14 +375,106 @@ def parse_install_plain(
 
 TextLogParser = Callable[..., list[ActivityLogEntry]]
 
-LOG_FORMATS: Mapping[str, TextLogParser] = MappingProxyType(
+
+def _parse_evtexport_utc(raw_ts: str) -> str | None:
+    m = _EVT_UTC_RE.match((raw_ts or "").strip())
+    if not m:
+        return None
+    mon_abbr, dd, yyyy, hh, mi, ss = m.groups()
+    mon = _MONTHS.get(mon_abbr)
+    if mon is None:
+        return None
+    return f"{int(yyyy):04d}-{mon:02d}-{int(dd):02d}T{hh}:{mi}:{ss}Z"
+
+
+def parse_evtexport_lines(
+    lines: Sequence[str],
+    *,
+    source_inode: str,
+) -> list[ActivityLogEntry]:
+    """Normalize text lines produced by catalog script 'evt_export' (evtexport -m items)."""
+    entries: list[ActivityLogEntry] = []
+    current_start_line: int | None = None
+    current_headers: dict[str, str] = {}
+    current_strings: list[str] = []
+    in_string = False
+
+    def _flush() -> None:
+        if current_start_line is None:
+            return
+        creation_iso = _parse_evtexport_utc(current_headers.get("Creation time", ""))
+        written_iso = _parse_evtexport_utc(current_headers.get("Written time", ""))
+        cleaned_strings = [s.strip() for s in current_strings]
+        fields: dict[str, str] = {
+            "event_number": current_headers.get("event_number", ""),
+            "event_identifier": current_headers.get("Event identifier", ""),
+            "event_type": current_headers.get("Event type", ""),
+            "source_name": current_headers.get("Source name", ""),
+            "computer_name": current_headers.get("Computer name", ""),
+            "strings": " | ".join(cleaned_strings),
+        }
+        if written_iso or "Written time" in current_headers:
+            fields["written_time_utc"] = written_iso or current_headers["Written time"]
+        if "Event category" in current_headers:
+            fields["event_category"] = current_headers["Event category"]
+        if "User security identifier" in current_headers:
+            fields["user_sid"] = current_headers["User security identifier"]
+
+        entries.append(
+            ActivityLogEntry(
+                index=len(entries),
+                line_number=current_start_line,
+                timestamp=creation_iso,
+                timestamp_kind="utc" if creation_iso is not None else None,
+                event_type="evt_record",
+                fields=fields,
+                source_inode=source_inode,
+            )
+        )
+
+    for line_no, raw_line in enumerate(lines, start=1):
+        start_m = _EVT_RECORD_START_RE.match(raw_line)
+        if start_m:
+            _flush()
+            current_start_line = line_no
+            current_headers = {"event_number": start_m.group(1)}
+            current_strings = []
+            in_string = False
+            continue
+
+        if current_start_line is None:
+            continue
+
+        str_m = _EVT_STRING_RE.match(raw_line)
+        if str_m:
+            current_strings.append(str_m.group(2))
+            in_string = True
+            continue
+
+        hdr_m = _EVT_HEADER_RE.match(raw_line)
+        if hdr_m:
+            key, val = hdr_m.groups()
+            if key != "Data":
+                current_headers[key] = val.strip()
+            in_string = False
+            continue
+
+        if in_string and current_strings:
+            current_strings[-1] = f"{current_strings[-1]}\n{raw_line}"
+
+    _flush()
+    return entries
+
+
+TEXT_LOG_FORMATS: Mapping[str, TextLogParser] = MappingProxyType(
     {
         "drwatson": parse_drwatson,
         "brndlog": parse_brndlog,
         "install_plain": parse_install_plain,
     }
 )
-SUPPORTED_LOG_FORMATS: tuple[str, ...] = tuple(LOG_FORMATS.keys())
+LOG_FORMATS = TEXT_LOG_FORMATS
+SUPPORTED_LOG_FORMATS: tuple[str, ...] = (*TEXT_LOG_FORMATS.keys(), "evt")
 
 
 def execute_parse_activity_log(
@@ -368,6 +488,8 @@ def execute_parse_activity_log(
     limit: int = DEFAULT_LOG_LIMIT,
     offset: int = 0,
     source_hash: str | None = None,
+    evidence_root: Path | None = None,
+    catalog: Catalog | None = None,
     tsk_adapter: TSKAdapter | None = None,
     path_resolver: PathResolver | None = None,
     rpc_call_id: str | None = None,
@@ -375,7 +497,7 @@ def execute_parse_activity_log(
     """Resolve, extract, decode, parse, and paginate a structured activity log."""
     call_id = rpc_call_id or new_rpc_call_id()
 
-    if not isinstance(log_format, str) or log_format not in LOG_FORMATS:
+    if not isinstance(log_format, str) or log_format not in SUPPORTED_LOG_FORMATS:
         raise ForensicToolError(
             code="INVALID_INPUT",
             message=(
@@ -428,9 +550,36 @@ def execute_parse_activity_log(
     artifact_sha256 = hashlib.sha256(raw_bytes).hexdigest()
     artifact_size_bytes = len(raw_bytes)
 
-    decoded_text, encoding_detected = decode_text_log(raw_bytes, rpc_call_id=call_id)
-    parser = LOG_FORMATS[log_format]
-    all_entries = parser(decoded_text, source_inode=resolved_inode, rpc_call_id=call_id)
+    if log_format == "evt":
+        if len(raw_bytes) < 8 or raw_bytes[4:8] != _EVT_MAGIC:
+            raise ForensicToolError(
+                code="LOG_FORMAT_MISMATCH",
+                message="Artifact does not carry legacy Windows Event Log ('LfLe') header magic.",
+                rpc_call_id=call_id,
+            )
+        active_catalog = catalog or load_catalog(_DEFAULT_CATALOG_PATH)
+        exec_out = run_catalog_script_execution(
+            active_catalog,
+            script_id="evt_export",
+            params={"inode": resolved_inode},
+            image_path=image_path,
+            case_id=case_id,
+            source_id=source_id,
+            partition_offset=effective_offset,
+            source_hash=source_hash,
+            evidence_root=evidence_root,
+            tsk_adapter=adapter,
+            rpc_call_id=call_id,
+        )
+        encoding_detected = "binary-evt"
+        all_entries = parse_evtexport_lines(
+            exec_out.full_stdout_lines,
+            source_inode=resolved_inode,
+        )
+    else:
+        decoded_text, encoding_detected = decode_text_log(raw_bytes, rpc_call_id=call_id)
+        parser = TEXT_LOG_FORMATS[log_format]
+        all_entries = parser(decoded_text, source_inode=resolved_inode, rpc_call_id=call_id)
 
     total_entries = len(all_entries)
     paged_entries = all_entries[clamped_offset : clamped_offset + clamped_limit]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import subprocess
 import shutil
 from pathlib import Path
@@ -19,6 +20,7 @@ from forensic_mcp.tools.activity_log import (
     decode_text_log,
     parse_brndlog,
     parse_drwatson,
+    parse_evtexport_lines,
     parse_install_plain,
 )
 
@@ -81,7 +83,7 @@ def test_parsers_normalize_synthetic_fixtures() -> None:
     assert inst_entries[5].event_type == "line"
 
 
-@pytest.mark.parametrize("bad_fmt", ["syslog", "drwatson; id", "", "json"])
+@pytest.mark.parametrize("bad_fmt", ["syslog", "drwatson; id", "", "json", "evtx"])
 def test_activity_log_rejects_unknown_format_without_subprocess(
     small_dd_image: Path,
     evidence_dir: Path,
@@ -202,3 +204,100 @@ def test_real_image_drwatson_brndlog_and_binary_rejection(audit_log_path: Path) 
             )
         )
     assert _extract_error(bin_tool_exc.value)["code"] == "NOT_TEXT_FILE"
+
+
+def test_parse_evtexport_lines_synthetic_fixture() -> None:
+    """evtexport text normalizer parses UTC timestamps, joined strings, multiline strings, and empty exports."""
+    lines = (_FIXTURES_DIR / "evtexport_sample.txt").read_text(encoding="utf-8").splitlines()
+    entries = parse_evtexport_lines(lines, source_inode="3678")
+    assert len(entries) == 2
+
+    first = entries[0]
+    assert first.timestamp == "2004-08-19T16:58:52Z"
+    assert first.timestamp_kind == "utc"
+    assert first.event_type == "evt_record"
+    assert first.fields["event_number"] == "1"
+    assert first.fields["source_name"] == "Serial"
+    assert first.fields["computer_name"] == "DEMOHOST"
+    assert first.fields["written_time_utc"] == "2004-08-19T16:59:22Z"
+    assert first.fields["strings"] == r"\Device\Serial0 | \Device\Serial0"
+    assert first.source_inode == "3678"
+
+    second = entries[1]
+    assert second.timestamp == "2004-08-27T15:10:02Z"
+    assert second.fields["user_sid"] == "S-1-5-18"
+    assert "Total disk space:" in second.fields["strings"]
+    assert "Free space on volume:" in second.fields["strings"]
+
+    empty_entries = parse_evtexport_lines(["evtexport 20200926", "", "No records to export."], source_inode="3677")
+    assert empty_entries == []
+
+
+@pytest.mark.skipif(
+    not (
+        _is_real_log_env_ready()
+        and shutil.which("evtinfo") is not None
+        and shutil.which("evtexport") is not None
+    ),
+    reason="Real hacking-case.dd image or libevt-utils (evtinfo/evtexport) not available",
+)
+def test_real_image_evt_backend_matches_evtinfo_count(audit_log_path: Path) -> None:
+    """SysEvent.Evt (3678) total_entries in parse_activity_log('evt') must match evt_info record count."""
+    assert REAL_IMAGE_PATH is not None
+    server = create_server(audit_log_path=audit_log_path, evidence_root=REAL_IMAGE_PATH.parent)
+    common = {
+        "image_path": str(REAL_IMAGE_PATH),
+        "case_id": "CFREDS-EVT",
+        "source_id": "SCHARDT-001",
+        "partition_offset": 63,
+        "source_hash": f"sha256:{REAL_SHA256}",
+    }
+
+    res_info = asyncio.run(
+        server.call_tool(
+            "run_catalog_script",
+            {**common, "script_id": "evt_info", "params": {"inode": "3678"}},
+        )
+    )
+    assert res_info.structured_content is not None
+    info_text = "\n".join(res_info.structured_content["stdout_lines"])
+    m = re.search(r"Number of records\s*:\s*(\d+)", info_text)
+    assert m is not None
+    evtinfo_count = int(m.group(1))
+
+    res_evt = asyncio.run(
+        server.call_tool(
+            "parse_activity_log",
+            {**common, "log_path": "3678", "log_format": "evt", "limit": 10},
+        )
+    )
+    assert res_evt.is_error is False
+    evt_payload = res_evt.structured_content
+    assert evt_payload is not None
+    assert evt_payload["total_entries"] == evtinfo_count == 141
+    assert evt_payload["encoding_detected"] == "binary-evt"
+    assert len(evt_payload["entries"]) == 10
+    assert evt_payload["entries"][0]["timestamp_kind"] == "utc"
+    assert evt_payload["entries"][0]["timestamp"].endswith("Z")
+    assert evt_payload["entries"][0]["event_type"] == "evt_record"
+
+    # Empty SecEvent.Evt (3677) yields 0 entries cleanly
+    res_sec = asyncio.run(
+        server.call_tool(
+            "parse_activity_log",
+            {**common, "log_path": "3677", "log_format": "evt"},
+        )
+    )
+    assert res_sec.structured_content is not None
+    assert res_sec.structured_content["total_entries"] == 0
+    assert res_sec.structured_content["entries"] == []
+
+    # Plain text DETLOG.TXT (128) passed as 'evt' -> LOG_FORMAT_MISMATCH (missing LfLe)
+    with pytest.raises(ToolError) as mm_exc:
+        asyncio.run(
+            server.call_tool(
+                "parse_activity_log",
+                {**common, "log_path": "128", "log_format": "evt"},
+            )
+        )
+    assert _extract_error(mm_exc.value)["code"] == "LOG_FORMAT_MISMATCH"
