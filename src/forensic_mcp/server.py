@@ -30,6 +30,7 @@ from forensic_mcp.models import (
 )
 from forensic_mcp.tools.hashing import compute_file_hashes
 from forensic_mcp.tools.metadata import extract_inode_metadata, list_image_directory
+from forensic_mcp.tools.paths import PathResolver
 from forensic_mcp.tools.timeline import build_timeline as execute_build_timeline
 
 
@@ -53,6 +54,7 @@ def create_server(
 
     audit = AuditLogger(resolved_audit, evidence_root=resolved_root)
     adapter = tsk_adapter or TSKAdapter()
+    path_resolver = PathResolver()
     catalog = load_catalog(
         catalog_path or DEFAULT_CATALOG_PATH,
         allowed_binaries=catalog_allowed_binaries or DEFAULT_ALLOWED_BINARIES,
@@ -159,11 +161,19 @@ def create_server(
         image_path: str,
         case_id: str,
         source_id: str,
-        inode: str,
+        inode: Annotated[
+            str,
+            Field(
+                description=(
+                    "Inode (e.g. 128 or 3662-128-3) OR absolute path inside "
+                    "the image (e.g. /NTLDR)."
+                )
+            ),
+        ],
         partition_offset: int | None = None,
         source_hash: str | None = None,
     ) -> FileMetadataResult:
-        """Extract metadata for a specific filesystem inode."""
+        """Extract metadata for a specific filesystem inode or path."""
         rpc_call_id = new_rpc_call_id()
         params = {
             "image_path": image_path,
@@ -179,12 +189,20 @@ def create_server(
                 evidence_root=resolved_root,
                 rpc_call_id=rpc_call_id,
             )
+            resolved_inode, eff_offset, _norm_path = path_resolver.resolve_for_inode(
+                inode,
+                image_path=target,
+                partition_offset=partition_offset,
+                adapter=adapter,
+                param_name="inode",
+                rpc_call_id=rpc_call_id,
+            )
             result = extract_inode_metadata(
                 target,
                 case_id=case_id,
                 source_id=source_id,
-                inode=inode,
-                partition_offset=partition_offset,
+                inode=resolved_inode,
+                partition_offset=eff_offset,
                 source_hash=source_hash,
                 tsk_adapter=adapter,
                 rpc_call_id=rpc_call_id,
@@ -237,7 +255,15 @@ def create_server(
         image_path: str,
         case_id: str,
         source_id: str,
-        dir_inode: str | None = None,
+        dir_inode: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Directory inode (e.g. 459 or 3671-144-7) OR absolute path inside "
+                    "the image (e.g. / or /WINDOWS/system32). Omit for root."
+                )
+            ),
+        ] = None,
         partition_offset: int | None = None,
         limit: int = 50,
         offset: int = 0,
@@ -261,12 +287,19 @@ def create_server(
                 evidence_root=resolved_root,
                 rpc_call_id=rpc_call_id,
             )
+            resolved_dir_inode, eff_offset = path_resolver.resolve_for_directory(
+                dir_inode,
+                image_path=target,
+                partition_offset=partition_offset,
+                adapter=adapter,
+                rpc_call_id=rpc_call_id,
+            )
             result = list_image_directory(
                 target,
                 case_id=case_id,
                 source_id=source_id,
-                dir_inode=dir_inode,
-                partition_offset=partition_offset,
+                dir_inode=resolved_dir_inode,
+                partition_offset=eff_offset,
                 limit=limit,
                 offset=offset,
                 source_hash=source_hash,

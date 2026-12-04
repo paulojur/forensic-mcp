@@ -246,7 +246,7 @@ def test_list_directory_rejects_non_numeric_dir_inode_without_subprocess(
     audit_log_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """dir_inode='NTLDR' must fail with INVALID_INPUT without spawning any TSK subprocess."""
+    """dir_inode='NTLDR\\nid' (control char) must fail with INVALID_INPUT without spawning any TSK subprocess."""
     import subprocess
 
     def _forbid_run(*_args: Any, **_kwargs: Any) -> Any:
@@ -263,7 +263,7 @@ def test_list_directory_rejects_non_numeric_dir_inode_without_subprocess(
                     "image_path": str(small_dd_image),
                     "case_id": "CASE-VAL",
                     "source_id": "SRC-VAL",
-                    "dir_inode": "NTLDR",
+                    "dir_inode": "NTLDR\nid",
                 },
             )
         )

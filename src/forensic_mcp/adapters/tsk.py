@@ -529,6 +529,87 @@ class TSKAdapter:
         )
         return parse_istat_output(stdout, inode=clean_inode)
 
+    def find_inode_by_path(
+        self,
+        image_path: Path,
+        *,
+        partition_offset: int,
+        path: str,
+        rpc_call_id: str = "",
+    ) -> str:
+        """Resolve a normalized filesystem path inside the image to an inode using ifind -n."""
+        with open_evidence_readonly(image_path, "rb", rpc_call_id=rpc_call_id):
+            pass
+
+        if shutil.which(self.ifind_cmd) is None:
+            raise ForensicToolError(
+                code="TSK_NOT_INSTALLED",
+                message=f"The Sleuth Kit binary '{self.ifind_cmd}' was not found in system PATH.",
+                rpc_call_id=rpc_call_id,
+            )
+
+        args = ["-o", str(partition_offset), "-n", path, str(image_path)]
+        cmd_list = [self.ifind_cmd, *args]
+        try:
+            proc = subprocess.run(
+                cmd_list,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=self.timeout_seconds,
+            )
+        except subprocess.TimeoutExpired:
+            raise ForensicToolError(
+                code="TSK_TIMEOUT",
+                message=f"Execution of '{self.ifind_cmd}' timed out after {self.timeout_seconds} seconds.",
+                rpc_call_id=rpc_call_id,
+            ) from None
+        except FileNotFoundError:
+            raise ForensicToolError(
+                code="TSK_NOT_INSTALLED",
+                message=f"The Sleuth Kit binary '{self.ifind_cmd}' was not found.",
+                rpc_call_id=rpc_call_id,
+            ) from None
+        except Exception as exc:
+            raise ForensicToolError(
+                code="TSK_EXECUTION_ERROR",
+                message=f"Unexpected error executing '{self.ifind_cmd}': {exc}",
+                rpc_call_id=rpc_call_id,
+            ) from exc
+
+        combined = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+        if "file not found" in combined.lower():
+            raise ForensicToolError(
+                code="PATH_NOT_FOUND",
+                message=f"Path '{path}' not found in image.",
+                rpc_call_id=rpc_call_id,
+            )
+
+        if proc.returncode != 0:
+            raise ForensicToolError(
+                code="TSK_EXECUTION_ERROR",
+                message=format_tsk_execution_error(
+                    self.ifind_cmd, args, proc.stderr or "", proc.returncode
+                ),
+                rpc_call_id=rpc_call_id,
+            )
+
+        first_line = ""
+        for raw_line in (proc.stdout or "").splitlines():
+            stripped = raw_line.strip()
+            if stripped:
+                first_line = stripped
+                break
+
+        if _VALID_INODE_RE.match(first_line):
+            return first_line
+
+        raise ForensicToolError(
+            code="TSK_PARSE_ERROR",
+            message=f"Unexpected output from ifind for path '{path}': {first_line[:120]!r}",
+            rpc_call_id=rpc_call_id,
+        )
+
     def stream_bodyfile(
         self,
         image_path: Path,
