@@ -43,8 +43,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--condition",
         required=True,
-        choices=["A", "B", "C"],
-        help="Condición experimental: A (guion manual, salida 2), B (sin herramientas), C (con MCP)",
+        choices=["A", "B", "B-sin-abstencion", "C"],
+        help=(
+            "Condición experimental: A (guion manual, salida 2), B (sin herramientas), "
+            "B-sin-abstencion (sin herramientas ni regla de abstención), C (con MCP)"
+        ),
     )
     parser.add_argument(
         "--image",
@@ -126,7 +129,10 @@ def main(argv: list[str] | None = None) -> int:
         return handle_condition_a(output_stream=sys.stderr)
 
     if not args.question or not args.question.strip():
-        print("ERROR: --question es obligatorio en condiciones B y C.", file=sys.stderr)
+        print(
+            "ERROR: --question es obligatorio en condiciones B, B-sin-abstencion y C.",
+            file=sys.stderr,
+        )
         return 1
 
     image_raw = args.image or os.environ.get("FORENSIC_MCP_TEST_IMAGE")
@@ -161,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
         num_ctx=DEFAULT_NUM_CTX,
     )
 
-    condition: Literal["B", "C"] = args.condition
+    condition: Literal["B", "B-sin-abstencion", "C"] = args.condition
     try:
         session_doc, session_file = asyncio.run(
             run_agent_session(

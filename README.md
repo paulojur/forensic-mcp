@@ -147,6 +147,14 @@ python scripts/agent.py --condition B \
   --question "¿Cuál es el hash SHA-256 de la imagen forense?"
 ```
 
+### Variante `B-sin-abstencion` (ablación de la regla de abstención sin herramientas)
+Ejecuta el mismo flujo sin herramientas que la condición B utilizando `agent/prompts/system_es_sin_abstencion.md` (copia exacta de `system_es.md` sin la regla 5 de abstención explícita) para medir fabricación de respuestas plausibles:
+```bash
+source .venv/bin/activate
+python scripts/agent.py --condition B-sin-abstencion \
+  --question "¿Cuál es el hash SHA-256 de la imagen forense?"
+```
+
 ### Condición C (modelo + servidor MCP por `stdio`)
 Descubre dinámicamente las herramientas vía `list_tools()`, exige respaldo de herramienta antes de aceptar afirmaciones, muestra los seis campos de procedencia tomados del servidor y registra el dictamen `s/n` en la cadena unificada `decisions/decisions.jsonl`:
 ```bash

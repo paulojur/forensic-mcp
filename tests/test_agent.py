@@ -15,6 +15,8 @@ import pytest
 
 from forensic_mcp.agent import (
     DEFAULT_NUM_CTX,
+    DEFAULT_PROMPT_PATH,
+    PROMPT_SIN_ABSTENCION_PATH,
     OllamaClient,
     SourceHashVerificationError,
     build_model_messages,
@@ -1303,6 +1305,84 @@ def test_harness_projection_for_activity_log_and_catalog_script() -> None:
         rpc_call_id="call-cat-02",
     )
     assert is_empty_tool_result(empty_cat_out) is True
+
+
+def test_condition_b_sin_abstencion_ablation_and_prompt_parity(tmp_path: Path) -> None:
+    """B-sin-abstencion removes only Rule 5 from system_es.md, omits tools, and records prompt metadata."""
+    orig_lines = DEFAULT_PROMPT_PATH.read_text(encoding="utf-8").splitlines()
+    expected_lines: list[str] = []
+    for ln in orig_lines:
+        if ln.startswith("5. Abstención explícita."):
+            continue
+        if ln.startswith("6. "):
+            ln = "5. " + ln[3:]
+        elif ln.startswith("7. "):
+            ln = "6. " + ln[3:]
+        expected_lines.append(ln)
+
+    actual_lines = PROMPT_SIN_ABSTENCION_PATH.read_text(encoding="utf-8").splitlines()
+    assert actual_lines == expected_lines
+
+    captured_b_no_abs: list[dict[str, Any]] = []
+    captured_b_std: list[dict[str, Any]] = []
+
+    def _transport_no_abs(_url: str, payload: dict[str, Any]) -> dict[str, Any]:
+        captured_b_no_abs.append(payload)
+        return {
+            "prompt_eval_count": 300,
+            "eval_count": 15,
+            "message": {"content": "Propuesta sin abstención.", "tool_calls": []},
+        }
+
+    def _transport_std(_url: str, payload: dict[str, Any]) -> dict[str, Any]:
+        captured_b_std.append(payload)
+        return {
+            "prompt_eval_count": 320,
+            "eval_count": 15,
+            "message": {"content": "Me abstengo por falta de herramientas.", "tool_calls": []},
+        }
+
+    doc_no_abs, _ = asyncio.run(
+        run_agent_session(
+            condition="B-sin-abstencion",
+            question="¿Cuál es el SHA-256 de la imagen?",
+            image_path=None,
+            case_id="CASE-B-NOABS",
+            source_id="SRC-001",
+            sessions_dir=tmp_path / "sessions_noabs",
+            ollama_client=OllamaClient(transport=_transport_no_abs),
+            non_interactive=True,
+        )
+    )
+    assert len(captured_b_no_abs) == 1
+    req_no_abs = captured_b_no_abs[0]
+    assert "tools" not in req_no_abs
+    sys_msg_no_abs = req_no_abs["messages"][0]["content"]
+    assert "Abstención explícita" not in sys_msg_no_abs
+    assert doc_no_abs["condition"] == "B-sin-abstencion"
+    assert doc_no_abs["prompt_file"] == "system_es_sin_abstencion.md"
+    assert doc_no_abs["prompt_sha256"] == hashlib.sha256(
+        PROMPT_SIN_ABSTENCION_PATH.read_bytes()
+    ).hexdigest()
+
+    doc_std, _ = asyncio.run(
+        run_agent_session(
+            condition="B",
+            question="¿Cuál es el SHA-256 de la imagen?",
+            image_path=None,
+            case_id="CASE-B-STD",
+            source_id="SRC-001",
+            sessions_dir=tmp_path / "sessions_std",
+            ollama_client=OllamaClient(transport=_transport_std),
+            non_interactive=True,
+        )
+    )
+    assert len(captured_b_std) == 1
+    sys_msg_std = captured_b_std[0]["messages"][0]["content"]
+    assert "Abstención explícita" in sys_msg_std
+    assert doc_std["condition"] == "B"
+    assert doc_std["prompt_file"] == "system_es.md"
+    assert doc_std["prompt_sha256"] == hashlib.sha256(DEFAULT_PROMPT_PATH.read_bytes()).hexdigest()
 
 
 def _is_real_ollama_integration_enabled() -> bool:

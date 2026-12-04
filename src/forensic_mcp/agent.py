@@ -15,6 +15,7 @@ Implements:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import json
 import re
@@ -55,6 +56,12 @@ REQUIRED_PROVENANCE_FIELDS = (
 
 DEFAULT_PROMPT_PATH = (
     Path(__file__).resolve().parent.parent.parent / "agent" / "prompts" / "system_es.md"
+)
+PROMPT_SIN_ABSTENCION_PATH = (
+    Path(__file__).resolve().parent.parent.parent
+    / "agent"
+    / "prompts"
+    / "system_es_sin_abstencion.md"
 )
 DEFAULT_WEB_DIR = Path(__file__).resolve().parent.parent.parent / "web"
 
@@ -1028,7 +1035,7 @@ def handle_condition_a(output_stream: Any = None) -> int:
 
 async def run_agent_session(
     *,
-    condition: Literal["B", "C"],
+    condition: Literal["B", "B-sin-abstencion", "C"],
     question: str,
     image_path: Path | None,
     case_id: str,
@@ -1054,9 +1061,18 @@ async def run_agent_session(
     ]
     | None = None,
 ) -> tuple[dict[str, Any], Path]:
-    """Execute one complete Condition B or Condition C session and persist its trace."""
-    if condition not in ("B", "C"):
-        raise ValueError(f"run_agent_session only handles conditions B and C (got '{condition}').")
+    """Execute one complete Condition B / B-sin-abstencion / C session and persist its trace."""
+    if condition not in ("B", "B-sin-abstencion", "C"):
+        raise ValueError(
+            "run_agent_session only handles conditions B, B-sin-abstencion, and C "
+            f"(got '{condition}')."
+        )
+
+    effective_prompt_path = prompt_path or (
+        PROMPT_SIN_ABSTENCION_PATH if condition == "B-sin-abstencion" else DEFAULT_PROMPT_PATH
+    )
+    prompt_file = effective_prompt_path.name
+    prompt_sha256 = hashlib.sha256(effective_prompt_path.read_bytes()).hexdigest()
 
     resolved_root = evidence_root or (image_path.parent if image_path is not None else None)
     validate_output_path_isolated(sessions_dir, evidence_root=resolved_root, web_dir=web_dir)
@@ -1140,7 +1156,7 @@ async def run_agent_session(
             tools_by_name = {}
             ollama_tools = []
 
-        system_prompt = load_system_prompt(discovered_tools, prompt_path=prompt_path)
+        system_prompt = load_system_prompt(discovered_tools, prompt_path=effective_prompt_path)
         final_proposal = ""
         has_valid_tool_evidence = False
         had_empty_result = False
@@ -1505,6 +1521,8 @@ async def run_agent_session(
         "conversation_id": conv_id,
         "session_status": "finished",
         "condition": condition,
+        "prompt_file": prompt_file,
+        "prompt_sha256": prompt_sha256,
         "model": client.model,
         "num_ctx": client.num_ctx,
         "case_id": case_id,
