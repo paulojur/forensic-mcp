@@ -1,0 +1,123 @@
+{
+  "catalog_version": "1.0.0",
+  "scripts": [
+    {
+      "id": "list_partitions",
+      "version": "1.0.0",
+      "description": "Tabla de particiones de la imagen forense mediante mmls (sustituye offset magico).",
+      "params": [],
+      "argv": [
+        "mmls",
+        "{image_path}"
+      ],
+      "timeout_seconds": 20,
+      "max_output_bytes": 65536,
+      "max_output_lines": 60
+    },
+    {
+      "id": "file_type",
+      "version": "1.0.0",
+      "description": "Identificacion de tipo de un fichero de la imagen por firma (file -b).",
+      "params": [
+        {
+          "name": "inode",
+          "type": "inode",
+          "required": true
+        }
+      ],
+      "materialize": "inode",
+      "argv": [
+        "file",
+        "-b",
+        "{materialized_file}"
+      ],
+      "timeout_seconds": 20,
+      "max_output_bytes": 16384,
+      "max_output_lines": 20
+    },
+    {
+      "id": "extract_strings",
+      "version": "1.0.0",
+      "description": "Extraccion acotada de cadenas imprimibles (strings) sobre un inodo con longitud minima y codificacion tipadas.",
+      "params": [
+        {
+          "name": "inode",
+          "type": "inode",
+          "required": true
+        },
+        {
+          "name": "min_length",
+          "type": "integer",
+          "required": false,
+          "default": 8,
+          "allowed": [4, 6, 8, 10]
+        },
+        {
+          "name": "encoding",
+          "type": "enum",
+          "required": false,
+          "default": "ascii",
+          "values": {
+            "ascii": "s",
+            "utf16le": "l"
+          }
+        }
+      ],
+      "materialize": "inode",
+      "argv": [
+        "strings",
+        "-a",
+        "-n",
+        "{min_length}",
+        "-e",
+        "{encoding}",
+        "{materialized_file}"
+      ],
+      "timeout_seconds": 30,
+      "max_output_bytes": 262144,
+      "max_output_lines": 200
+    },
+    {
+      "id": "evt_info",
+      "version": "1.0.0",
+      "description": "Metadatos y conteo de registros de un registro de eventos Windows .evt legado (evtinfo).",
+      "params": [
+        {
+          "name": "inode",
+          "type": "inode",
+          "required": true
+        }
+      ],
+      "materialize": "inode",
+      "argv": [
+        "evtinfo",
+        "{materialized_file}"
+      ],
+      "timeout_seconds": 20,
+      "max_output_bytes": 65536,
+      "max_output_lines": 50
+    },
+    {
+      "id": "evt_export",
+      "version": "1.0.0",
+      "description": "Exportacion de registros asignados de un registro de eventos Windows .evt legado (evtexport -m items).",
+      "params": [
+        {
+          "name": "inode",
+          "type": "inode",
+          "required": true
+        }
+      ],
+      "materialize": "inode",
+      "argv": [
+        "evtexport",
+        "-m",
+        "items",
+        "{materialized_file}"
+      ],
+      "timeout_seconds": 30,
+      "max_output_bytes": 4194304,
+      "max_output_lines": 100
+    }
+  ]
+}

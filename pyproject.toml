@@ -26,3 +26,9 @@ where = ["src"]
 pythonpath = ["."]
 testpaths = ["tests"]
 
+[tool.forensic-mcp.system-dependencies]
+sleuthkit = "mmls, fls, istat, icat, ifind"
+file = "file"
+binutils = "strings"
+libevt-utils = "20200926-1.1build1 (evtinfo, evtexport)"
+

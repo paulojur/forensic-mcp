@@ -118,6 +118,7 @@ def test_mcp_stdio_client_subprocess_integration(
                 "get_file_metadata",
                 "list_directory",
                 "build_timeline",
+                "run_catalog_script",
             }
 
             # 1. Valid read-only tool call over stdio

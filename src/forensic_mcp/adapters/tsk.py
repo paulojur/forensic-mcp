@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
 from pathlib import Path
-from typing import Iterator, Sequence
+from typing import Callable, Iterator, Sequence
 
 from forensic_mcp.evidence import open_evidence_readonly
 from forensic_mcp.models import (
@@ -366,11 +369,15 @@ class TSKAdapter:
         mmls_cmd: str = "mmls",
         fls_cmd: str = "fls",
         istat_cmd: str = "istat",
+        icat_cmd: str = "icat",
+        ifind_cmd: str = "ifind",
     ) -> None:
         self.timeout_seconds = timeout_seconds
         self.mmls_cmd = mmls_cmd
         self.fls_cmd = fls_cmd
         self.istat_cmd = istat_cmd
+        self.icat_cmd = icat_cmd
+        self.ifind_cmd = ifind_cmd
 
     def _execute(
         self,
@@ -596,4 +603,162 @@ class TSKAdapter:
                 message=format_tsk_execution_error(self.fls_cmd, cmd[1:], err, proc.returncode),
                 rpc_call_id=rpc_call_id,
             )
+
+    def _stream_icat(
+        self,
+        image_path: Path,
+        *,
+        partition_offset: int,
+        inode: str | int,
+        sink_write: Callable[[bytes], None],
+        max_bytes: int,
+        rpc_call_id: str = "",
+    ) -> tuple[int, str]:
+        """Stream an inode payload via icat -o <offset> <image> <inode> into sink_write."""
+        clean_inode = validate_inode_format(inode, param_name="inode", rpc_call_id=rpc_call_id)
+
+        with open_evidence_readonly(image_path, "rb", rpc_call_id=rpc_call_id):
+            pass
+
+        if shutil.which(self.icat_cmd) is None:
+            raise ForensicToolError(
+                code="TSK_NOT_INSTALLED",
+                message=f"The Sleuth Kit binary '{self.icat_cmd}' was not found in system PATH.",
+                rpc_call_id=rpc_call_id,
+            )
+
+        args = ["-o", str(partition_offset), str(image_path), clean_inode]
+        cmd_list = [self.icat_cmd, *args]
+        hasher = hashlib.sha256()
+        total_bytes = 0
+        timed_out = threading.Event()
+
+        with tempfile.TemporaryFile(mode="w+b") as stderr_fh:
+            try:
+                proc = subprocess.Popen(
+                    cmd_list,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=stderr_fh,
+                )
+            except FileNotFoundError:
+                raise ForensicToolError(
+                    code="TSK_NOT_INSTALLED",
+                    message=f"The Sleuth Kit binary '{self.icat_cmd}' was not found.",
+                    rpc_call_id=rpc_call_id,
+                ) from None
+            except Exception as exc:
+                raise ForensicToolError(
+                    code="TSK_EXECUTION_ERROR",
+                    message=f"Unexpected error executing '{self.icat_cmd}': {exc}",
+                    rpc_call_id=rpc_call_id,
+                ) from exc
+
+            def _on_timeout() -> None:
+                timed_out.set()
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+
+            timer = threading.Timer(self.timeout_seconds, _on_timeout)
+            timer.daemon = True
+            timer.start()
+
+            assert proc.stdout is not None
+            try:
+                while True:
+                    chunk = proc.stdout.read(65536)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > max_bytes:
+                        timer.cancel()
+                        proc.kill()
+                        proc.wait()
+                        raise ForensicToolError(
+                            code="ARTIFACT_TOO_LARGE",
+                            message=(
+                                f"Inode '{clean_inode}' payload exceeds maximum allowed size "
+                                f"of {max_bytes} bytes."
+                            ),
+                            rpc_call_id=rpc_call_id,
+                        )
+                    hasher.update(chunk)
+                    sink_write(chunk)
+            finally:
+                timer.cancel()
+                proc.stdout.close()
+
+            proc.wait()
+
+            if timed_out.is_set():
+                raise ForensicToolError(
+                    code="TSK_TIMEOUT",
+                    message=f"Execution of '{self.icat_cmd}' timed out after {self.timeout_seconds} seconds.",
+                    rpc_call_id=rpc_call_id,
+                )
+
+            if proc.returncode != 0:
+                stderr_fh.seek(0)
+                err_text = stderr_fh.read(4096).decode("utf-8", errors="replace")
+                raise ForensicToolError(
+                    code="TSK_EXECUTION_ERROR",
+                    message=format_tsk_execution_error(self.icat_cmd, args, err_text, proc.returncode),
+                    rpc_call_id=rpc_call_id,
+                )
+
+        return total_bytes, hasher.hexdigest()
+
+    def extract_inode_to_file(
+        self,
+        image_path: Path,
+        *,
+        partition_offset: int,
+        inode: str | int,
+        dest_path: Path,
+        max_bytes: int = 64 * 1024 * 1024,
+        rpc_call_id: str = "",
+    ) -> tuple[int, str]:
+        """Extract an inode payload via icat to a destination file outside evidence root.
+
+        Returns (size_bytes, sha256_hex).
+        """
+        try:
+            with dest_path.open("wb") as out_fh:
+                return self._stream_icat(
+                    image_path,
+                    partition_offset=partition_offset,
+                    inode=inode,
+                    sink_write=out_fh.write,
+                    max_bytes=max_bytes,
+                    rpc_call_id=rpc_call_id,
+                )
+        except Exception:
+            try:
+                dest_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+    def read_inode_bytes(
+        self,
+        image_path: Path,
+        *,
+        partition_offset: int,
+        inode: str | int,
+        max_bytes: int = 8 * 1024 * 1024,
+        rpc_call_id: str = "",
+    ) -> bytes:
+        """Read an inode payload via icat into memory up to max_bytes."""
+        buf = bytearray()
+        self._stream_icat(
+            image_path,
+            partition_offset=partition_offset,
+            inode=inode,
+            sink_write=buf.extend,
+            max_bytes=max_bytes,
+            rpc_call_id=rpc_call_id,
+        )
+        return bytes(buf)
 

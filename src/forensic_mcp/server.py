@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -12,8 +12,14 @@ from pydantic import Field
 
 from forensic_mcp.adapters.tsk import TSKAdapter
 from forensic_mcp.audit import AuditLogger
+from forensic_mcp.catalog import (
+    DEFAULT_ALLOWED_BINARIES,
+    load_catalog,
+    run_catalog_script_execution,
+)
 from forensic_mcp.evidence import resolve_evidence_path
 from forensic_mcp.models import (
+    CatalogScriptResult,
     DirectoryListingResult,
     FileMetadataResult,
     ForensicToolError,
@@ -27,11 +33,16 @@ from forensic_mcp.tools.metadata import extract_inode_metadata, list_image_direc
 from forensic_mcp.tools.timeline import build_timeline as execute_build_timeline
 
 
+DEFAULT_CATALOG_PATH = Path(__file__).resolve().parents[2] / "config" / "scripts.catalog.json"
+
+
 def create_server(
     *,
     audit_log_path: Path | None = None,
     evidence_root: Path | None = None,
     tsk_adapter: TSKAdapter | None = None,
+    catalog_path: Path | None = None,
+    catalog_allowed_binaries: frozenset[str] | None = None,
 ) -> MCPServer:
     """Create and configure the Forensic MCPServer instance."""
     resolved_audit = audit_log_path or Path(
@@ -42,6 +53,10 @@ def create_server(
 
     audit = AuditLogger(resolved_audit, evidence_root=resolved_root)
     adapter = tsk_adapter or TSKAdapter()
+    catalog = load_catalog(
+        catalog_path or DEFAULT_CATALOG_PATH,
+        allowed_binaries=catalog_allowed_binaries or DEFAULT_ALLOWED_BINARIES,
+    )
 
     # Startup check: verify if the evidence root is writable and log an audit warning if so
     if resolved_root is not None and resolved_root.exists() and os.access(resolved_root, os.W_OK):
@@ -401,6 +416,101 @@ def create_server(
             outcome=result.model_dump(),
         )
         return result
+
+    def run_catalog_script(
+        script_id: str,
+        image_path: str,
+        case_id: str,
+        source_id: str,
+        params: Annotated[
+            dict[str, Any] | None,
+            Field(
+                description=(
+                    "Typed parameter object required by the selected script_id "
+                    "(e.g. {\"inode\": \"128\"}). Omit or pass null when no parameters apply."
+                )
+            ),
+        ] = None,
+        partition_offset: int | None = None,
+        source_hash: str | None = None,
+    ) -> CatalogScriptResult:
+        """Execute one pre-approved script from the static catalog with strict validation."""
+        rpc_call_id = new_rpc_call_id()
+        audit_params = {
+            "script_id": script_id,
+            "params": params,
+            "image_path": image_path,
+            "case_id": case_id,
+            "source_id": source_id,
+            "partition_offset": partition_offset,
+            "source_hash": source_hash,
+        }
+        try:
+            target = resolve_evidence_path(
+                Path(image_path),
+                evidence_root=resolved_root,
+                rpc_call_id=rpc_call_id,
+            )
+            exec_out = run_catalog_script_execution(
+                catalog,
+                script_id=script_id,
+                params=params,
+                image_path=target,
+                case_id=case_id,
+                source_id=source_id,
+                partition_offset=partition_offset,
+                source_hash=source_hash,
+                evidence_root=resolved_root,
+                tsk_adapter=adapter,
+                rpc_call_id=rpc_call_id,
+            )
+            result = exec_out.result
+        except ForensicToolError as exc:
+            err = StructuredError(
+                code=exc.code,
+                message=exc.message,
+                rpc_call_id=rpc_call_id,
+            )
+            audit.log(
+                rpc_call_id=rpc_call_id,
+                tool="run_catalog_script",
+                params=audit_params,
+                status="error",
+                outcome=err.model_dump(),
+            )
+            raise ToolError(err.model_dump_json()) from None
+        except Exception:
+            err = StructuredError(
+                code="INTERNAL_ERROR",
+                message="Unexpected internal error while executing catalog script.",
+                rpc_call_id=rpc_call_id,
+            )
+            audit.log(
+                rpc_call_id=rpc_call_id,
+                tool="run_catalog_script",
+                params=audit_params,
+                status="error",
+                outcome=err.model_dump(),
+            )
+            raise ToolError(err.model_dump_json()) from None
+
+        audit.log(
+            rpc_call_id=rpc_call_id,
+            tool="run_catalog_script",
+            params=audit_params,
+            status="ok",
+            outcome=result.model_dump(),
+        )
+        return result
+
+    run_catalog_script.__annotations__["script_id"] = Annotated[
+        str,
+        Field(
+            description="Pre-approved script identifier from the static catalog.",
+            json_schema_extra={"enum": list(catalog.ordered_ids)},
+        ),
+    ]
+    server.tool(description=catalog.describe_for_tool())(run_catalog_script)
 
     return server
 

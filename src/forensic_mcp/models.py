@@ -210,6 +210,28 @@ class TimelineResult(BaseModel):
     )
 
 
+class CatalogScriptResult(BaseModel):
+    """MCP result for pre-approved catalog script execution with 6-field provenance."""
+
+    model_config = ConfigDict(frozen=True)
+
+    provenance: Provenance
+    script_id: str
+    script_version: str
+    catalog_version: str
+    catalog_sha256: str = Field(..., pattern=r"^[0-9a-f]{64}$")
+    argv_executed: list[str]
+    exit_code: int
+    artifact_inode: str | None = None
+    artifact_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    artifact_size_bytes: int | None = Field(default=None, ge=0)
+    total_lines: int = Field(..., ge=0)
+    shown_lines: int = Field(..., ge=0)
+    truncated: bool
+    stdout_lines: list[str]
+    stderr_excerpt: str | None = None
+
+
 class StructuredError(BaseModel):
     """Structured error payload returned to MCP clients (never raw tracebacks)."""
 
