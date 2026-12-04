@@ -232,6 +232,40 @@ class CatalogScriptResult(BaseModel):
     stderr_excerpt: str | None = None
 
 
+class ActivityLogEntry(BaseModel):
+    """Single normalized entry extracted from a structured activity log."""
+
+    model_config = ConfigDict(frozen=True)
+
+    index: int = Field(..., ge=0)
+    line_number: int = Field(..., ge=1)
+    timestamp: str | None = None
+    timestamp_kind: Literal["local_naive", "utc"] | None = None
+    event_type: str
+    fields: dict[str, str] = Field(default_factory=dict)
+    source_inode: str
+
+
+class ActivityLogResult(BaseModel):
+    """Paginated MCP result for parse_activity_log with 6-field provenance."""
+
+    model_config = ConfigDict(frozen=True)
+
+    provenance: Provenance
+    log_format: str
+    source_inode: str
+    source_path: str | None = None
+    encoding_detected: str
+    artifact_sha256: str = Field(..., pattern=r"^[0-9a-f]{64}$")
+    artifact_size_bytes: int = Field(..., ge=0)
+    total_entries: int = Field(..., ge=0)
+    offset: int = Field(..., ge=0)
+    limit: int = Field(..., ge=1)
+    has_more: bool
+    next_offset: int | None = None
+    entries: list[ActivityLogEntry] = Field(default_factory=list)
+
+
 class StructuredError(BaseModel):
     """Structured error payload returned to MCP clients (never raw tracebacks)."""
 

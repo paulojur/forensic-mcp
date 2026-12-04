@@ -1,0 +1,5 @@
+08/19/2004 18:04:56 NoClear flag is specified.
+
+08/19/2004 18:04:56    Processing wininet setup...
+08/19/2004 18:04:57 Done.
+Trailing note without leading date

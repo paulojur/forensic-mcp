@@ -19,6 +19,7 @@ from forensic_mcp.catalog import (
 )
 from forensic_mcp.evidence import resolve_evidence_path
 from forensic_mcp.models import (
+    ActivityLogResult,
     CatalogScriptResult,
     DirectoryListingResult,
     FileMetadataResult,
@@ -27,6 +28,10 @@ from forensic_mcp.models import (
     StructuredError,
     TimelineResult,
     new_rpc_call_id,
+)
+from forensic_mcp.tools.activity_log import (
+    SUPPORTED_LOG_FORMATS,
+    execute_parse_activity_log,
 )
 from forensic_mcp.tools.hashing import compute_file_hashes
 from forensic_mcp.tools.metadata import extract_inode_metadata, list_image_directory
@@ -534,6 +539,110 @@ def create_server(
         ),
     ]
     server.tool(description=catalog.describe_for_tool())(run_catalog_script)
+
+    def parse_activity_log(
+        log_path: Annotated[
+            str,
+            Field(
+                description=(
+                    "Inode (e.g. 10979) OR absolute path inside the image "
+                    "(e.g. /Documents and Settings/All Users/Application Data/Microsoft/Dr Watson/drwtsn32.log)."
+                )
+            ),
+        ],
+        log_format: str,
+        image_path: str,
+        case_id: str,
+        source_id: str,
+        partition_offset: int | None = None,
+        limit: int = 20,
+        offset: int = 0,
+        source_hash: str | None = None,
+    ) -> ActivityLogResult:
+        """Parse a structured forensic activity log using a closed format registry."""
+        rpc_call_id = new_rpc_call_id()
+        audit_params = {
+            "log_path": log_path,
+            "log_format": log_format,
+            "image_path": image_path,
+            "case_id": case_id,
+            "source_id": source_id,
+            "partition_offset": partition_offset,
+            "limit": limit,
+            "offset": offset,
+            "source_hash": source_hash,
+        }
+        try:
+            target = resolve_evidence_path(
+                Path(image_path),
+                evidence_root=resolved_root,
+                rpc_call_id=rpc_call_id,
+            )
+            result = execute_parse_activity_log(
+                target,
+                log_path=log_path,
+                log_format=log_format,
+                case_id=case_id,
+                source_id=source_id,
+                partition_offset=partition_offset,
+                limit=limit,
+                offset=offset,
+                source_hash=source_hash,
+                tsk_adapter=adapter,
+                path_resolver=path_resolver,
+                rpc_call_id=rpc_call_id,
+            )
+        except ForensicToolError as exc:
+            err = StructuredError(
+                code=exc.code,
+                message=exc.message,
+                rpc_call_id=rpc_call_id,
+            )
+            audit.log(
+                rpc_call_id=rpc_call_id,
+                tool="parse_activity_log",
+                params=audit_params,
+                status="error",
+                outcome=err.model_dump(),
+            )
+            raise ToolError(err.model_dump_json()) from None
+        except Exception:
+            err = StructuredError(
+                code="INTERNAL_ERROR",
+                message="Unexpected internal error while parsing activity log.",
+                rpc_call_id=rpc_call_id,
+            )
+            audit.log(
+                rpc_call_id=rpc_call_id,
+                tool="parse_activity_log",
+                params=audit_params,
+                status="error",
+                outcome=err.model_dump(),
+            )
+            raise ToolError(err.model_dump_json()) from None
+
+        audit.log(
+            rpc_call_id=rpc_call_id,
+            tool="parse_activity_log",
+            params=audit_params,
+            status="ok",
+            outcome=result.model_dump(),
+        )
+        return result
+
+    parse_activity_log.__annotations__["log_format"] = Annotated[
+        str,
+        Field(
+            description="Closed-registry activity log format identifier.",
+            json_schema_extra={"enum": list(SUPPORTED_LOG_FORMATS)},
+        ),
+    ]
+    server.tool(
+        description=(
+            "Parse structured forensic activity logs from a closed format registry "
+            f"({', '.join(SUPPORTED_LOG_FORMATS)}) with pagination and 6-field provenance."
+        )
+    )(parse_activity_log)
 
     return server
 
