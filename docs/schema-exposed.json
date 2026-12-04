@@ -1,0 +1,425 @@
+[
+  {
+    "input_schema": {
+      "properties": {
+        "case_id": {
+          "title": "Case Id",
+          "type": "string"
+        },
+        "file_path": {
+          "title": "File Path",
+          "type": "string"
+        },
+        "source_id": {
+          "title": "Source Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file_path",
+        "case_id",
+        "source_id"
+      ],
+      "title": "hash_evidence_fileArguments",
+      "type": "object"
+    },
+    "name": "hash_evidence_file"
+  },
+  {
+    "input_schema": {
+      "properties": {
+        "case_id": {
+          "title": "Case Id",
+          "type": "string"
+        },
+        "image_path": {
+          "title": "Image Path",
+          "type": "string"
+        },
+        "inode": {
+          "description": "Inode (e.g. 128 or 3662-128-3) OR absolute path inside the image (e.g. /NTLDR).",
+          "title": "Inode",
+          "type": "string"
+        },
+        "partition_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Partition Offset"
+        },
+        "source_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Hash"
+        },
+        "source_id": {
+          "title": "Source Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "image_path",
+        "case_id",
+        "source_id",
+        "inode"
+      ],
+      "title": "get_file_metadataArguments",
+      "type": "object"
+    },
+    "name": "get_file_metadata"
+  },
+  {
+    "input_schema": {
+      "properties": {
+        "case_id": {
+          "title": "Case Id",
+          "type": "string"
+        },
+        "dir_inode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Directory inode (e.g. 459 or 3671-144-7) OR absolute path inside the image (e.g. / or /WINDOWS/system32). Omit for root.",
+          "title": "Dir Inode"
+        },
+        "image_path": {
+          "title": "Image Path",
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "partition_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Partition Offset"
+        },
+        "source_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Hash"
+        },
+        "source_id": {
+          "title": "Source Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "image_path",
+        "case_id",
+        "source_id"
+      ],
+      "title": "list_directoryArguments",
+      "type": "object"
+    },
+    "name": "list_directory"
+  },
+  {
+    "input_schema": {
+      "properties": {
+        "case_id": {
+          "title": "Case Id",
+          "type": "string"
+        },
+        "end_time_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End Time Utc"
+        },
+        "image_path": {
+          "title": "Image Path",
+          "type": "string"
+        },
+        "include_deleted": {
+          "default": true,
+          "title": "Include Deleted",
+          "type": "boolean"
+        },
+        "limit": {
+          "default": 100,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "partition_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Partition Offset"
+        },
+        "path_prefix": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path Prefix"
+        },
+        "source_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Hash"
+        },
+        "source_id": {
+          "title": "Source Id",
+          "type": "string"
+        },
+        "start_time_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start Time Utc"
+        },
+        "tag": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tag"
+        }
+      },
+      "required": [
+        "image_path",
+        "case_id",
+        "source_id"
+      ],
+      "title": "build_timelineArguments",
+      "type": "object"
+    },
+    "name": "build_timeline"
+  },
+  {
+    "input_schema": {
+      "properties": {
+        "case_id": {
+          "title": "Case Id",
+          "type": "string"
+        },
+        "image_path": {
+          "title": "Image Path",
+          "type": "string"
+        },
+        "params": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Typed parameter object required by the selected script_id (e.g. {\"inode\": \"128\"}). Omit or pass null when no parameters apply.",
+          "title": "Params"
+        },
+        "partition_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Partition Offset"
+        },
+        "script_id": {
+          "description": "Pre-approved script identifier from the static catalog.",
+          "enum": [
+            "list_partitions",
+            "file_type",
+            "extract_strings",
+            "evt_info",
+            "evt_export"
+          ],
+          "title": "Script Id",
+          "type": "string"
+        },
+        "source_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Hash"
+        },
+        "source_id": {
+          "title": "Source Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "script_id",
+        "image_path",
+        "case_id",
+        "source_id"
+      ],
+      "title": "run_catalog_scriptArguments",
+      "type": "object"
+    },
+    "name": "run_catalog_script"
+  },
+  {
+    "input_schema": {
+      "properties": {
+        "case_id": {
+          "title": "Case Id",
+          "type": "string"
+        },
+        "image_path": {
+          "title": "Image Path",
+          "type": "string"
+        },
+        "limit": {
+          "default": 20,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "log_format": {
+          "description": "Closed-registry activity log format identifier.",
+          "enum": [
+            "drwatson",
+            "brndlog",
+            "install_plain",
+            "evt"
+          ],
+          "title": "Log Format",
+          "type": "string"
+        },
+        "log_path": {
+          "description": "Inode (e.g. 10979) OR absolute path inside the image (e.g. /Documents and Settings/All Users/Application Data/Microsoft/Dr Watson/drwtsn32.log).",
+          "title": "Log Path",
+          "type": "string"
+        },
+        "offset": {
+          "default": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "partition_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Partition Offset"
+        },
+        "source_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Hash"
+        },
+        "source_id": {
+          "title": "Source Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "log_path",
+        "log_format",
+        "image_path",
+        "case_id",
+        "source_id"
+      ],
+      "title": "parse_activity_logArguments",
+      "type": "object"
+    },
+    "name": "parse_activity_log"
+  }
+]
