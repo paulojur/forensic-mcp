@@ -15,6 +15,7 @@ Implements:
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import re
 import sys
@@ -67,6 +68,25 @@ MANUAL_CONDITION_A_MESSAGE = (
 
 class SourceHashVerificationError(RuntimeError):
     """Raised when --source-hash fails verification against hash_evidence_file before turn 1."""
+
+
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def verify_declared_source_hash(declared: str, payload: dict[str, Any]) -> bool:
+    """Validate declared --source-hash format (sha256:<64hex> or <64hex>) and compare in constant time."""
+    norm = (declared or "").strip().lower()
+    if norm.startswith("sha256:"):
+        norm = norm.removeprefix("sha256:")
+    if not _SHA256_HEX_RE.match(norm):
+        raise SourceHashVerificationError(
+            f"Verificación de --source-hash fallida antes del turno 1: formato inválido "
+            f"(declarado={declared!r}; se esperaba sha256:<64hex>)."
+        )
+    actual = str(payload.get("sha256") or "").strip().lower()
+    if not _SHA256_HEX_RE.match(actual):
+        return False
+    return hmac.compare_digest(norm, actual)
 
 
 @dataclass(frozen=True)
@@ -975,6 +995,7 @@ async def run_agent_session(
     context_warnings: list[dict[str, Any]] = []
     source_hash_verified: bool | None = None
     source_hash_verification_rpc_call_id: str | None = None
+    source_hash_verification_method: str | None = None
     next_turn_id = 1
 
     # Turn 1: user question
@@ -991,6 +1012,7 @@ async def run_agent_session(
 
     async def _run_loop(active_mcp: Any | None) -> tuple[str, bool, bool, list[str]]:
         nonlocal next_turn_id, source_hash_verified, source_hash_verification_rpc_call_id
+        nonlocal source_hash_verification_method
         if condition == "C":
             assert active_mcp is not None
             discovered_tools: list[ToolDescriptor] = await active_mcp.list_tools()
@@ -1010,23 +1032,25 @@ async def run_agent_session(
                         "file_path": str(image_path),
                         "case_id": case_id,
                         "source_id": source_id,
-                        "expected_hash": source_hash.strip(),
                     },
                 )
-                if verify_outcome.status != "ok" or verify_outcome.payload.get("verified") is not True:
-                    actual_sha = verify_outcome.payload.get("sha256")
-                    detail = (
-                        f"error={verify_outcome.error_code}: {verify_outcome.error_message}"
-                        if verify_outcome.status != "ok"
-                        else f"verified={verify_outcome.payload.get('verified')}, actual_sha256={actual_sha}"
-                    )
+                if verify_outcome.status != "ok":
                     raise SourceHashVerificationError(
                         f"Verificación de --source-hash fallida antes del turno 1 "
-                        f"(declarado={source_hash.strip()}, {detail}, "
+                        f"(declarado={source_hash.strip()}, "
+                        f"error={verify_outcome.error_code}: {verify_outcome.error_message}, "
+                        f"rpc_call_id={verify_outcome.rpc_call_id}). Sesión abortada."
+                    )
+                if not verify_declared_source_hash(source_hash.strip(), verify_outcome.payload):
+                    actual_sha = verify_outcome.payload.get("sha256")
+                    raise SourceHashVerificationError(
+                        f"Verificación de --source-hash fallida antes del turno 1 "
+                        f"(declarado={source_hash.strip()}, actual_sha256={actual_sha}, "
                         f"rpc_call_id={verify_outcome.rpc_call_id}). Sesión abortada."
                     )
                 source_hash_verified = True
                 source_hash_verification_rpc_call_id = verify_outcome.rpc_call_id
+                source_hash_verification_method = "harness_sha256_compare"
         else:
             discovered_tools = []
             tools_by_name = {}
@@ -1420,6 +1444,7 @@ async def run_agent_session(
         "had_empty_result": had_empty,
         "source_hash_verified": source_hash_verified,
         "source_hash_verification_rpc_call_id": source_hash_verification_rpc_call_id,
+        "source_hash_verification_method": source_hash_verification_method,
         "rpc_call_ids": all_rpc_call_ids,
         "provenance_blocks": provenance_blocks,
         "context_warnings": context_warnings,

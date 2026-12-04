@@ -30,8 +30,10 @@ from forensic_mcp.agent import (
     sanitize_proposal_text,
     validate_backtick_fidelity,
     validate_loopback_ollama_url,
+    verify_declared_source_hash,
 )
 from forensic_mcp.mcp_client import ToolCallOutcome, ToolDescriptor
+from forensic_mcp.server import create_server
 from scripts.agent import main as agent_cli_main
 from scripts.verify_decisions_chain import verify_chain
 
@@ -1105,7 +1107,8 @@ def test_condition_c_aborts_before_turn_1_on_fake_source_hash(
     assert any(
         r["tool"] == "hash_evidence_file"
         and r["status"] == "ok"
-        and r["outcome"].get("verified") is False
+        and "expected_hash" not in r["params"]
+        and r["outcome"].get("sha256") != ("0" * 64)
         for r in audit_records
     )
 
@@ -1154,6 +1157,7 @@ def test_condition_c_verifies_valid_source_hash_and_records_in_trace(
 
     assert session_file.exists()
     assert doc["source_hash_verified"] is True
+    assert doc["source_hash_verification_method"] == "harness_sha256_compare"
     verify_id = doc["source_hash_verification_rpc_call_id"]
     assert verify_id is not None and len(verify_id) > 0
 
@@ -1165,9 +1169,32 @@ def test_condition_c_verifies_valid_source_hash_and_records_in_trace(
     assert any(
         r["rpc_call_id"] == verify_id
         and r["tool"] == "hash_evidence_file"
-        and r["outcome"].get("verified") is True
+        and "expected_hash" not in r["params"]
+        and r["outcome"].get("sha256") == real_sha
         for r in audit_records
     )
+
+
+def test_verify_declared_source_hash_unit() -> None:
+    """Harness verify_declared_source_hash compares valid SHA-256 and rejects malformed digests."""
+    digest = "a" * 64
+    assert verify_declared_source_hash(f"sha256:{digest}", {"sha256": digest}) is True
+    assert verify_declared_source_hash(digest.upper(), {"sha256": digest}) is True
+    assert verify_declared_source_hash(f"sha256:{'0' * 64}", {"sha256": digest}) is False
+
+    for malformed in ("sha256:", "sha256:1234567890abcdef", "md5:" + ("a" * 32), ""):
+        with pytest.raises(SourceHashVerificationError, match="formato inválido"):
+            verify_declared_source_hash(malformed, {"sha256": digest})
+
+
+def test_hash_evidence_file_schema_omits_expected_hash(audit_log_path: Path) -> None:
+    """Model-facing input_schema of hash_evidence_file must not expose expected_hash (P1.1)."""
+    server = create_server(audit_log_path=audit_log_path)
+    tools = asyncio.run(server.list_tools())
+    hash_tool = next(t for t in tools if t.name == "hash_evidence_file")
+    props = hash_tool.input_schema.get("properties") or {}
+    assert "expected_hash" not in props
+    assert set(props.keys()) == {"file_path", "case_id", "source_id"}
 
 
 def _is_real_ollama_integration_enabled() -> bool:

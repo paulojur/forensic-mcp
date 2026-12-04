@@ -81,7 +81,7 @@ def create_server(
 
     @server.tool(
         description=(
-            "Compute and optionally verify MD5 and SHA-256 hashes of a file or raw disk image "
+            "Compute MD5 and SHA-256 hashes of a file or raw disk image "
             "in strict read-only mode, returning mandatory 6-field provenance."
         )
     )
@@ -89,15 +89,6 @@ def create_server(
         file_path: str,
         case_id: str,
         source_id: str,
-        expected_hash: Annotated[
-            str | None,
-            Field(
-                description=(
-                    "Optional reference digest (md5:<32hex> or sha256:<64hex>) "
-                    "supplied by the analyst. Omit when no reference hash is provided."
-                )
-            ),
-        ] = None,
     ) -> HashResult:
         """Hash a forensic evidence file or raw image in read-only mode."""
         rpc_call_id = new_rpc_call_id()
@@ -105,7 +96,6 @@ def create_server(
             "file_path": file_path,
             "case_id": case_id,
             "source_id": source_id,
-            "expected_hash": expected_hash,
         }
         try:
             target = resolve_evidence_path(
@@ -118,7 +108,7 @@ def create_server(
                 case_id=case_id,
                 source_id=source_id,
                 inodo_ruta=str(target),
-                expected_hash=expected_hash,
+                expected_hash=None,
                 rpc_call_id=rpc_call_id,
             )
         except ForensicToolError as exc:

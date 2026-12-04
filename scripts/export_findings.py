@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hmac
 import json
 import os
 import sys
@@ -65,12 +66,11 @@ async def export_all_findings(
             "file_path": str(image_path),
             "case_id": case_id,
             "source_id": source_id,
-            "expected_hash": f"md5:{OFFICIAL_MD5}",
         },
     )
     hash_payload = call_hash.structured_content or {}
     prov_hash = hash_payload.get("provenance", {})
-    md5_match = (hash_payload.get("md5", "").lower() == OFFICIAL_MD5.lower())
+    md5_match = hmac.compare_digest(hash_payload.get("md5", "").lower(), OFFICIAL_MD5.lower())
     hash_payload["official_reference_md5"] = OFFICIAL_MD5
     hash_payload["matches_official_reference"] = md5_match
 
