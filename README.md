@@ -8,15 +8,19 @@ Impone un contrato de seguridad verificable en código sobre la evidencia y adju
 
 ## Estado actual
 
-Versión actual: `v0.3.0`.
+Versión actual: `v0.6.0` (núcleo forense congelado para la campaña experimental).
 
-- Implementado: servidor MCP sobre transporte `stdio`, modelo central de procedencia (`Provenance`), guardián de lectura exclusiva (`open_evidence_readonly`), registro de auditoría JSONL *append-only*, suite de verificación del contrato de seguridad, herramienta `hash_evidence_file` (RF1), adaptador de The Sleuth Kit (`TSKAdapter` con validación de geometría del MBR y control de *timeout*), herramientas de metadados normalizados `get_file_metadata` y listado paginado `list_directory` (RF2), y herramienta de generación, filtrado y paginación en flujo de líneas temporales forenses `build_timeline` (RF3).
-- No existe todavía en esta versión: las dos herramientas forenses restantes (*parsing* de registros y ejecución de *scripts* preaprobados), la integración con el agente de IA, la interfaz web de revisión y el empaquetado en Docker.
+- Implementado: servidor MCP sobre transporte `stdio` con seis herramientas expuestas (`hash_evidence_file`, `get_file_metadata`, `list_directory`, `build_timeline`, `run_catalog_script`, `parse_activity_log`), catálogo estático e inmutable de *scripts* preaprobados (`config/scripts.catalog.json`, RF5), *parsing* estructurado de registros de actividad de texto y `.evt` legado (`parse_activity_log`, RF4), resolución acotada de rutas con caché por sesión (`src/forensic_mcp/tools/paths.py`), panel web desconectado (`web/`, `ui_server.py`) con cadena criptográfica de dictámenes (`decisions.jsonl`), y capa agéntica CLI (`scripts/agent.py`) para las condiciones `A`, `B`, `B-sin-abstencion` y `C`.
+- Fuera de esta fase: lectura directa de `agent/sessions/*.json` desde el panel web, chat libre en el frontend y empaquetado en Docker.
 
 ## Requisitos
 
-- Python 3.11 o superior.
-- Linux o WSL2 (Ubuntu).
+- Python 3.11 o superior (única dependencia Python en producción: `mcp>=2.3.0,<3.0.0`).
+- Linux o WSL2 (Ubuntu) con las utilidades de sistema declaradas en `pyproject.toml`:
+  - `sleuthkit` (`mmls`, `fls`, `istat`, `icat`, `ifind`)
+  - `file` (`file`)
+  - `binutils` (`strings`)
+  - `libevt-utils` (`20200926-1.1build1`: `evtinfo`, `evtexport`)
 
 Windows nativo no se soporta en esta fase porque la verificación de hashes contra la utilidad estándar del sistema (`sha256sum`) y las futuras herramientas forenses de línea de comandos (The Sleuth Kit) dependen de un entorno POSIX.
 
@@ -172,27 +176,33 @@ python scripts/agent.py --condition C \
 - `LICENSE`: licencia MIT del proyecto.
 - `README.md`: documentación principal del repositorio.
 - `CHANGELOG.md`: historial de cambios y elementos pendientes por versión.
-- `docs/adr/`: registros de decisiones de arquitectura (`ADR-001` a `ADR-007`).
+- `config/scripts.catalog.json`: catálogo estático, versionado e inmutable de *scripts* preaprobados (RF5).
+- `docs/adr/`: registros de decisiones de arquitectura (`ADR-001` a `ADR-008`).
+- `docs/spikes/P-1-libevt.md`: evaluación empírica de `libevt-utils` sobre ficheros `.evt` legados.
+- `docs/schema-exposed.json`: volcado canónico del esquema `list_tools()` expuesto al modelo en `v0.6.0`.
 - `docs/frontend-contract.md`: especificación técnica formal del contrato de datos entre el servidor y el panel de revisión web.
-- `agent/prompts/system_es.md`: prompt de sistema versionado en castellano para el agente CLI.
-- `src/forensic_mcp/models.py`: modelos Pydantic de procedencia (`Provenance`), hashes (`HashResult`), metadados de inodo (`FileMetadataResult`), listado de directorios (`DirectoryListingResult`), líneas temporales (`TimelineResult`, `TimelineEvent`) y errores estructurados (`StructuredError`).
+- `agent/prompts/`: prompts de sistema versionados en castellano (`system_es.md` y variante de ablación `system_es_sin_abstencion.md`).
+- `src/forensic_mcp/models.py`: modelos Pydantic de procedencia (`Provenance`), hashes (`HashResult`), metadados (`FileMetadataResult`), directorios (`DirectoryListingResult`), líneas temporales (`TimelineResult`), catálogo (`CatalogScriptResult`), registros de actividad (`ActivityLogResult`) y errores estructurados (`StructuredError`).
+- `src/forensic_mcp/catalog.py`: cargador inmutable, validador de tipos/dominios y ejecutor `shell=False` del catálogo de *scripts* preaprobados.
 - `src/forensic_mcp/evidence.py`: guardián de acceso de solo lectura (`open_evidence_readonly`) y confinamiento de rutas (`resolve_evidence_path`).
 - `src/forensic_mcp/audit.py`: registrador de auditoría JSONL *append-only* aislado del directorio de evidencias.
 - `src/forensic_mcp/decisions.py`: cadena criptográfica unificada de dictámenes humanos (`decisions.jsonl`) con `RLock` y bloqueo entre procesos `fcntl.flock`.
 - `src/forensic_mcp/mcp_client.py`: cliente MCP oficial sobre transporte `stdio`, proyección compacta de esquemas en runtime e inyección de constantes de sesión.
 - `src/forensic_mcp/agent.py`: harness del agente (cliente HTTP `urllib` solo loopback, política de presupuesto de 2048 tokens, puerta humana `s/n` y registro de sesiones).
-- `src/forensic_mcp/adapters/tsk.py`: adaptador de The Sleuth Kit (`mmls`, `fls`, `istat`) con verificación de geometría MBR, timeouts, *parsers* de texto y streaming de *bodyfile*.
-- `src/forensic_mcp/tools/hashing.py`: cálculo y verificación de hashes MD5 y SHA-256 (RF1).
+- `src/forensic_mcp/adapters/tsk.py`: adaptador de The Sleuth Kit (`mmls`, `fls`, `istat`, `icat`, `ifind`) con verificación de geometría MBR, timeouts, *parsers* y extracción acotada.
+- `src/forensic_mcp/tools/hashing.py`: cálculo y verificación interna de hashes MD5 y SHA-256 (RF1).
 - `src/forensic_mcp/tools/metadata.py`: extracción de metadados normalizados y listado paginado de directorios (RF2).
+- `src/forensic_mcp/tools/paths.py`: normalización acotada de rutas Windows/POSIX y resolución a inodo con caché por sesión.
 - `src/forensic_mcp/tools/timeline.py`: generación en flujo, filtrado y paginación determinista de líneas temporales (RF3).
-- `src/forensic_mcp/server.py`: servidor `MCPServer` sobre `stdio`, exposición de herramientas (`hash_evidence_file`, `get_file_metadata`, `list_directory`, `build_timeline`) y captura controlada de errores.
+- `src/forensic_mcp/tools/activity_log.py`: *parsing* estructurado de registros de actividad de texto y `.evt` legado (RF4).
+- `src/forensic_mcp/server.py`: servidor `MCPServer` sobre `stdio`, exposición de las seis herramientas forenses y captura controlada de errores.
 - `src/forensic_mcp/ui_server.py`: servidor HTTP local sobre biblioteca estándar y Pydantic con enlace exclusivo a `127.0.0.1` y validación de dictámenes.
 - `web/`: interfaz web pericial desconectada (*offline*) sin dependencias ni librerías externas.
-- `scripts/agent.py`: interfaz CLI del agente forense (`--condition A|B|C`).
+- `scripts/agent.py`: interfaz CLI del agente forense (`--condition A|B|B-sin-abstencion|C`).
 - `scripts/export_findings.py`: exportación de hallazgos consolidados a `web/findings.json` mediante llamadas directas al servidor MCP.
 - `scripts/verify_decisions_chain.py`: auditoría y verificación de integridad de la cadena criptográfica de dictámenes en `decisions.jsonl`.
 - `scripts/mini-benchmark.py`: evaluación reproducible de modelos locales sobre las firmas reales de `list_tools()`.
-- `tests/`: suite de pruebas automatizadas (68 pruebas cubriendo contrato de seguridad, herramientas MCP, cliente `stdio`, agente CLI, cadena unificada de dictámenes, backend local y frontend offline).
+- `tests/`: suite de pruebas automatizadas cubriendo contrato de seguridad, resistencia a inyección en catálogo, resolución de rutas, registros de actividad, cliente `stdio`, agente CLI, cadena de dictámenes, backend local y frontend offline.
 
 ## Contrato de seguridad
 

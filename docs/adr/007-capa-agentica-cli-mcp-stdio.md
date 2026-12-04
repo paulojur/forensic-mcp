@@ -63,6 +63,8 @@ El prompt de sistema reside en [agent/prompts/system_es.md](../../agent/prompts/
 
 **Asimetría declarada entre Condición B y Condición C:** en Condición B no existen herramientas MCP, por lo que `--source-hash` no es verificable; sin embargo, la Condición B tampoco emite aserciones de procedencia respaldadas por herramientas sobre la imagen, de modo que esta verificación previa no sesga la comparación experimental entre B y C.
 
+**Revisión v0.6.0:** en la campaña piloto el modelo `llama3.2:3b` envió valores sintéticos mal formados en `expected_hash` (`"sha256:"`, `"sha256:1234567890abcdef"`). En v0.6.0 se retira `expected_hash` del `input_schema` expuesto al modelo en `hash_evidence_file` (véase [ADR-008](008-catalogo-de-scripts-y-registros-de-actividad.md)). La verificación previa al turno 1 de `--source-hash` pasa a realizarse íntegramente en el harness: se invoca `hash_evidence_file(file_path, case_id, source_id)` por `stdio` y `verify_declared_source_hash` compara el digest en tiempo constante (`hmac.compare_digest`), registrando `source_hash_verification_method: "harness_sha256_compare"` además de `source_hash_verified` y `source_hash_verification_rpc_call_id`.
+
 ### 10. Verificación de fidelidad del dictamen (revisada)
 **Principio forense rector: el harness anota, nunca edita.** Un dictamen aprobado por el perito humano debe ser el texto del modelo palabra por palabra; si el harness reescribiera frases de la propuesta, se rompería la integridad de autoría entre lo generado por el modelo y lo ratificado por el analista. Por ello se retira por completo cualquier reescritura automática del texto del modelo (solo se sanea un eventual prefijo de eco de prompt `s/n`).
 

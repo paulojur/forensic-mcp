@@ -8,9 +8,34 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 
 ### Pendiente
 
-- Herramienta de *parsing* estructurado de registros de autenticación, sistema y transferencias (RF4).
-- Herramienta de ejecución de *scripts* preaprobados mediante catálogo cerrado versionado (RF5).
 - Lectura en solo-lectura de sesiones del agente (`agent/sessions/*.json`) desde el panel web.
+
+## [0.6.0] - 2026-12-04
+
+### Añadido
+
+- Catálogo estático, versionado e inmutable de *scripts* preaprobados (`config/scripts.catalog.json`, `src/forensic_mcp/catalog.py`) y nueva herramienta MCP `run_catalog_script` (RF5) con cinco entradas iniciales: `list_partitions` (`mmls`), `file_type` (`file -b`), `extract_strings` (`strings`), `evt_info` (`evtinfo`) y `evt_export` (`evtexport -m items`).
+- Herramienta MCP `parse_activity_log` (RF4) en `src/forensic_mcp/tools/activity_log.py` con registro cerrado de formatos de texto (`drwatson` UTF-16LE con BOM, `brndlog`, `install_plain`) y *backend* `evt` apoyado sobre la entrada `evt_export` del catálogo (sin implementar *parsers* binarios propios).
+- Resolución acotada de rutas Windows/POSIX a inodo mediante `ifind -n` con caché por sesión (`src/forensic_mcp/tools/paths.py`, `TSKAdapter.find_inode_by_path`), aceptando rutas como `/` o `/WINDOWS/system32` en `list_directory` y `get_file_metadata` (P1.2).
+- Extracción en flujo y lectura acotada de artefactos por inodo en `TSKAdapter` (`extract_inode_to_file`, `read_inode_bytes`) con cálculo simultáneo de SHA-256 y control de *timeout*.
+- Proyección compacta en el harness (`src/forensic_mcp/agent.py`) para resultados de `parse_activity_log` (`N=10` entradas) y `run_catalog_script` (`N=20` líneas), preservando el presupuesto de `num_ctx=2048`.
+- Variante experimental `B-sin-abstencion` (`agent/prompts/system_es_sin_abstencion.md`, `--condition B-sin-abstencion`) con ablación literal de la regla 5 de abstención explícita y registro de `prompt_file` y `prompt_sha256` en la traza de sesión (P4).
+- Nota del *spike* `docs/spikes/P-1-libevt.md`, registro de decisión de arquitectura [ADR-008](docs/adr/008-catalogo-de-scripts-y-registros-de-actividad.md), tabla `[tool.forensic-mcp.system-dependencies]` en `pyproject.toml` (incluyendo `libevt-utils 20200926-1.1build1`) y volcado canónico del esquema expuesto en `docs/schema-exposed.json`.
+
+### Modificado
+
+- Verificación previa al turno 1 de `--source-hash` en `src/forensic_mcp/agent.py`: el harness invoca `hash_evidence_file(file_path, case_id, source_id)` y compara el SHA-256 en tiempo constante (`verify_declared_source_hash`, trazado como `source_hash_verification_method: "harness_sha256_compare"`).
+- `scripts/export_findings.py`: comparación local en tiempo constante contra `OFFICIAL_MD5` sin pasar `expected_hash` al servidor.
+- Descripciones de esquema de `dir_inode` (`list_directory`) e `inode` (`get_file_metadata`) actualizadas para declarar explícitamente la aceptación de rutas absolutas dentro de la imagen además de inodos.
+
+### Retirado
+
+- Parámetro `expected_hash` retirado del `input_schema` expuesto al modelo en `hash_evidence_file` (P1.1) tras observarse fabricación sistemática de valores vacíos o truncados (`"sha256:"`, `"sha256:1234567890abcdef"`) en modelos pequeños. El parámetro interno de `compute_file_hashes` y los campos de salida de `HashResult` se conservan por compatibilidad interna.
+
+### Seguridad
+
+- Batería de pruebas empíricas contra inyección de comandos en `tests/test_catalog.py` (evidencia de la Tabla 10 de la memoria): rechazo con `INVALID_INPUT` y cero subprocesos lanzados ante identificadores desconocidos, tipos erróneos, valores fuera del dominio admitido y cargas de inyección (`; rm -rf /`, `$(id)`, saltos de línea, *backticks*, `&&`), ejecución estricta con `shell=False` sobre listas `argv` tokenizadas, *timeout* forzoso (`CATALOG_TIMEOUT`) y confinamiento de directorios temporales fuera de la raíz de evidencias (`READ_ONLY_VIOLATION`).
+- Regla `*.pdf` añadida a `.gitignore` para impedir el versionado accidental de la memoria del TFM (R8).
 
 ## [0.5.0] - 2026-11-30
 
