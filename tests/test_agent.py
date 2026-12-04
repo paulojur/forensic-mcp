@@ -21,13 +21,16 @@ from forensic_mcp.agent import (
     classify_unbackticked_citations,
     default_terminal_approval,
     detect_completeness_claim,
+    extract_last_truncation_info,
     format_terminal_review,
     handle_condition_a,
+    is_empty_tool_result,
     load_system_prompt,
     parse_tool_calls,
     prepare_tool_result_for_model,
     run_agent_session,
     sanitize_proposal_text,
+    summarize_tool_turn,
     validate_backtick_fidelity,
     validate_loopback_ollama_url,
     verify_declared_source_hash,
@@ -1195,6 +1198,111 @@ def test_hash_evidence_file_schema_omits_expected_hash(audit_log_path: Path) -> 
     props = hash_tool.input_schema.get("properties") or {}
     assert "expected_hash" not in props
     assert set(props.keys()) == {"file_path", "case_id", "source_id"}
+
+
+def test_harness_projection_for_activity_log_and_catalog_script() -> None:
+    """prepare_tool_result_for_model, summarize_tool_turn, and is_empty_tool_result handle RF4/RF5 payloads."""
+    prov = _sample_provenance(rpc_call_id="call-log-01", inodo_ruta="offset:63:inode:3678:format:evt:paged[0:20]")
+    log_payload = {
+        "provenance": prov,
+        "log_format": "evt",
+        "source_inode": "3678",
+        "source_path": "/WINDOWS/system32/config/SysEvent.Evt",
+        "encoding_detected": "binary-evt",
+        "artifact_sha256": "c" * 64,
+        "artifact_size_bytes": 65536,
+        "total_entries": 141,
+        "offset": 0,
+        "limit": 20,
+        "has_more": True,
+        "next_offset": 20,
+        "entries": [{"index": i, "event_type": "evt_record", "source_inode": "3678"} for i in range(15)],
+    }
+    log_outcome = ToolCallOutcome(
+        tool_name="parse_activity_log",
+        arguments={"log_path": "3678", "log_format": "evt"},
+        status="ok",
+        payload=log_payload,
+        provenance=prov,
+        rpc_call_id="call-log-01",
+    )
+    log_view = prepare_tool_result_for_model(log_outcome)
+    assert log_view["shown"] == 10
+    assert log_view["total"] == 141
+    assert log_view["truncated"] is True
+    assert "truncation_note" in log_view
+    assert len(log_view["entries"]) == 10
+    assert log_view["provenance"] == prov
+    assert extract_last_truncation_info([(1, log_outcome, log_view)]) == {
+        "truncated": True,
+        "shown": 10,
+        "total": 141,
+        "tool": "parse_activity_log",
+    }
+    assert "format=evt, entries=15/141" in summarize_tool_turn(2, log_outcome)
+    assert is_empty_tool_result(log_outcome) is False
+
+    empty_log_out = ToolCallOutcome(
+        tool_name="parse_activity_log",
+        arguments={"log_path": "3677", "log_format": "evt"},
+        status="ok",
+        payload={**log_payload, "total_entries": 0, "entries": []},
+        provenance=prov,
+        rpc_call_id="call-log-02",
+    )
+    assert is_empty_tool_result(empty_log_out) is True
+
+    cat_prov = _sample_provenance(rpc_call_id="call-cat-01", inodo_ruta="offset:63:inode:128:script:extract_strings")
+    cat_payload = {
+        "provenance": cat_prov,
+        "script_id": "extract_strings",
+        "script_version": "1.0.0",
+        "catalog_version": "1.0.0",
+        "catalog_sha256": "d" * 64,
+        "argv_executed": ["strings", "-a", "-n", "8", "-e", "s", "<materialized:inode:128>"],
+        "exit_code": 0,
+        "artifact_inode": "128",
+        "artifact_sha256": "e" * 64,
+        "artifact_size_bytes": 1024,
+        "total_lines": 50,
+        "shown_lines": 30,
+        "truncated": True,
+        "stdout_lines": [f"line-{i}" for i in range(30)],
+        "stderr_excerpt": None,
+    }
+    cat_outcome = ToolCallOutcome(
+        tool_name="run_catalog_script",
+        arguments={"script_id": "extract_strings"},
+        status="ok",
+        payload=cat_payload,
+        provenance=cat_prov,
+        rpc_call_id="call-cat-01",
+    )
+    cat_view = prepare_tool_result_for_model(cat_outcome)
+    assert cat_view["shown"] == 20
+    assert cat_view["total"] == 50
+    assert cat_view["truncated"] is True
+    assert "truncation_note" in cat_view
+    assert len(cat_view["stdout_lines"]) == 20
+    assert cat_view["provenance"] == cat_prov
+    assert extract_last_truncation_info([(1, cat_outcome, cat_view)]) == {
+        "truncated": True,
+        "shown": 20,
+        "total": 50,
+        "tool": "run_catalog_script",
+    }
+    assert "script_id=extract_strings, lines=30/50" in summarize_tool_turn(3, cat_outcome)
+    assert is_empty_tool_result(cat_outcome) is False
+
+    empty_cat_out = ToolCallOutcome(
+        tool_name="run_catalog_script",
+        arguments={"script_id": "extract_strings"},
+        status="ok",
+        payload={**cat_payload, "total_lines": 0, "shown_lines": 0, "truncated": False, "stdout_lines": []},
+        provenance=cat_prov,
+        rpc_call_id="call-cat-02",
+    )
+    assert is_empty_tool_result(empty_cat_out) is True
 
 
 def _is_real_ollama_integration_enabled() -> bool:

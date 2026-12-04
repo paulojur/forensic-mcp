@@ -43,6 +43,7 @@ DEFAULT_NUM_CTX = 2048
 CONTEXT_WARN_RATIO = 0.90
 TIMELINE_MAX_EVENTS = 5
 LISTING_MAX_ENTRIES = 10
+CATALOG_MAX_LINES = 20
 REQUIRED_PROVENANCE_FIELDS = (
     "case_id",
     "source_id",
@@ -292,6 +293,7 @@ def prepare_tool_result_for_model(
     *,
     timeline_limit: int = TIMELINE_MAX_EVENTS,
     listing_limit: int = LISTING_MAX_ENTRIES,
+    catalog_limit: int = CATALOG_MAX_LINES,
 ) -> dict[str, Any]:
     """Prepare a compact, budget-safe view of a tool outcome for the 2048-token LLM context.
 
@@ -391,6 +393,72 @@ def prepare_tool_result_for_model(
             )
         return view
 
+    # Case 2b: parse_activity_log (entries list + log_format)
+    if "log_format" in payload and isinstance(payload.get("entries"), list):
+        all_log_entries = payload["entries"]
+        total_log_entries = int(payload.get("total_entries", len(all_log_entries)))
+        shown_log_entries = all_log_entries[:listing_limit]
+        truncated = len(all_log_entries) > listing_limit or total_log_entries > len(
+            shown_log_entries
+        )
+
+        view = {
+            "tool": outcome.tool_name,
+            "provenance": payload.get("provenance"),
+            "log_format": payload.get("log_format"),
+            "source_inode": payload.get("source_inode"),
+            "source_path": payload.get("source_path"),
+            "encoding_detected": payload.get("encoding_detected"),
+            "artifact_sha256": payload.get("artifact_sha256"),
+            "artifact_size_bytes": payload.get("artifact_size_bytes"),
+            "shown": len(shown_log_entries),
+            "total": total_log_entries,
+            "truncated": truncated,
+            "entries": shown_log_entries,
+        }
+        if truncated:
+            view["truncation_note"] = (
+                f"Registro truncado para el contexto del modelo: se muestran {len(shown_log_entries)} "
+                f"de {total_log_entries} entradas totales. No asumas entradas no mostradas."
+            )
+        return view
+
+    # Case 2c: run_catalog_script (stdout_lines list)
+    if isinstance(payload.get("stdout_lines"), list):
+        all_lines = payload["stdout_lines"]
+        total_lines = int(payload.get("total_lines", len(all_lines)))
+        shown_lines_list = all_lines[:catalog_limit]
+        truncated = (
+            bool(payload.get("truncated"))
+            or len(all_lines) > catalog_limit
+            or total_lines > len(shown_lines_list)
+        )
+
+        view = {
+            "tool": outcome.tool_name,
+            "provenance": payload.get("provenance"),
+            "script_id": payload.get("script_id"),
+            "script_version": payload.get("script_version"),
+            "catalog_version": payload.get("catalog_version"),
+            "catalog_sha256": payload.get("catalog_sha256"),
+            "argv_executed": payload.get("argv_executed"),
+            "exit_code": payload.get("exit_code"),
+            "artifact_inode": payload.get("artifact_inode"),
+            "artifact_sha256": payload.get("artifact_sha256"),
+            "artifact_size_bytes": payload.get("artifact_size_bytes"),
+            "shown": len(shown_lines_list),
+            "total": total_lines,
+            "truncated": truncated,
+            "stdout_lines": shown_lines_list,
+            "stderr_excerpt": payload.get("stderr_excerpt"),
+        }
+        if truncated:
+            view["truncation_note"] = (
+                f"Salida de script truncada para el contexto del modelo: se muestran "
+                f"{len(shown_lines_list)} de {total_lines} líneas totales. No asumas líneas no mostradas."
+            )
+        return view
+
     # Case 3: hash_evidence_file, get_file_metadata, or other compact results
     return payload
 
@@ -416,6 +484,18 @@ def summarize_tool_turn(turn_id: int, outcome: ToolCallOutcome) -> str:
     elif isinstance(payload.get("metadata"), dict):
         meta = payload["metadata"]
         detail = f"inode={meta.get('inode')}, names={meta.get('names')}"
+    elif "log_format" in payload and isinstance(payload.get("entries"), list):
+        log_entries = payload["entries"]
+        detail = (
+            f"format={payload.get('log_format')}, "
+            f"entries={len(log_entries)}/{payload.get('total_entries', len(log_entries))}"
+        )
+    elif isinstance(payload.get("stdout_lines"), list):
+        lines_out = payload["stdout_lines"]
+        detail = (
+            f"script_id={payload.get('script_id')}, "
+            f"lines={len(lines_out)}/{payload.get('total_lines', len(lines_out))}"
+        )
 
     return (
         f"[turno {turn_id}] {outcome.tool_name} -> status=ok, "
@@ -486,6 +566,10 @@ def is_empty_tool_result(outcome: ToolCallOutcome) -> bool:
         return True
     listing = payload.get("listing")
     if isinstance(listing, dict) and isinstance(listing.get("entries"), list) and len(listing["entries"]) == 0:
+        return True
+    if "log_format" in payload and isinstance(payload.get("entries"), list) and len(payload["entries"]) == 0:
+        return True
+    if isinstance(payload.get("stdout_lines"), list) and len(payload["stdout_lines"]) == 0:
         return True
     return False
 
