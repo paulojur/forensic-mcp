@@ -46,3 +46,6 @@ bench_raw.csv
 !docs/evidence/
 !docs/evidence/**
 campaign/
+
+# Memoria del TFM y documentos de lectura (nunca se versionan)
+*.pdf
