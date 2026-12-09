@@ -389,13 +389,23 @@
     if (!body || !body.metadata) return "<p>Sin metadatos de inodo.</p>";
     const m = body.metadata;
     const names = Array.isArray(m.names) ? m.names.join(", ") : (m.names || "--");
+    const inodeVal = m.inode || (m.entry_number !== undefined && m.entry_number !== null ? String(m.entry_number) : "--");
+    const fileType = m.file_type || (m.is_directory === true ? "Directorio" : (m.is_directory === false ? "Fichero regular" : "--"));
+    const allocText = m.allocated ? "Asignado (Allocated)" : "No asignado / Eliminado";
+    const sizeText = (m.actual_size_bytes !== undefined && m.actual_size_bytes !== null) ? Number(m.actual_size_bytes).toLocaleString() + " bytes" : "--";
+    const parentVal = (m.parent_inode !== undefined && m.parent_inode !== null) ? String(m.parent_inode) : "--";
+    const times = m.standard_information_times || m.file_name_times || {};
+    const mtimeVal = times.file_modified_utc || m.mtime_utc || "--";
+    const atimeVal = times.accessed_utc || m.atime_utc || "--";
+    const ctimeVal = times.mft_modified_utc || m.ctime_utc || "--";
+    const crtimeVal = times.created_utc || m.crtime_utc || "--";
 
     return `
       <table class="data-table">
         <tbody>
           <tr>
             <th style="width: 200px;">Número de Entrada / Inodo</th>
-            <td class="mono-cell">${escapeHtml(String(m.entry_number || "--"))}</td>
+            <td class="mono-cell">${escapeHtml(String(inodeVal))}</td>
           </tr>
           <tr>
             <th>Nombres en MFT</th>
@@ -403,27 +413,27 @@
           </tr>
           <tr>
             <th>Tipo de Fichero</th>
-            <td>${escapeHtml(m.file_type || "--")}</td>
+            <td>${escapeHtml(fileType)}</td>
           </tr>
           <tr>
             <th>Estado de Asignación</th>
-            <td>${m.allocated ? "Asignado (Allocated)" : "No asignado / Eliminado"}</td>
+            <td>${escapeHtml(allocText)}</td>
           </tr>
           <tr>
             <th>Tamaño Real en Bytes</th>
-            <td class="mono-cell">${m.actual_size_bytes !== undefined ? Number(m.actual_size_bytes).toLocaleString() + " bytes" : "--"}</td>
+            <td class="mono-cell">${escapeHtml(sizeText)}</td>
           </tr>
           <tr>
             <th>Inodo Padre</th>
-            <td class="mono-cell">${escapeHtml(String(m.parent_inode || "--"))}</td>
+            <td class="mono-cell">${escapeHtml(parentVal)}</td>
           </tr>
           <tr>
             <th>Marcas Temporales MACB</th>
             <td class="mono-cell">
-              mtime: ${escapeHtml(m.mtime_utc || "--")}<br>
-              atime: ${escapeHtml(m.atime_utc || "--")}<br>
-              ctime: ${escapeHtml(m.ctime_utc || "--")}<br>
-              crtime: ${escapeHtml(m.crtime_utc || "--")}
+              mtime: ${escapeHtml(mtimeVal)}<br>
+              atime: ${escapeHtml(atimeVal)}<br>
+              ctime: ${escapeHtml(ctimeVal)}<br>
+              crtime: ${escapeHtml(crtimeVal)}
             </td>
           </tr>
         </tbody>
@@ -432,25 +442,32 @@
   }
 
   function renderListDirectoryBody(body) {
-    if (!body || !Array.isArray(body.entries)) return "<p>Sin entradas de directorio.</p>";
-    const entries = body.entries;
+    const listing = (body && body.listing) ? body.listing : body;
+    if (!listing || !Array.isArray(listing.entries)) return "<p>Sin entradas de directorio.</p>";
+    const entries = listing.entries;
+    const totalEntries = (listing.total_entries !== undefined && listing.total_entries !== null) ? listing.total_entries : entries.length;
+    const offsetVal = (listing.offset !== undefined && listing.offset !== null) ? listing.offset : 0;
+    const limitVal = (listing.limit !== undefined && listing.limit !== null) ? listing.limit : entries.length;
 
     let rows = "";
     for (const e of entries) {
+      const typeText = e.file_type || e.entry_type || "--";
+      const sizeText = (e.size_bytes !== undefined && e.size_bytes !== null) ? Number(e.size_bytes).toLocaleString() : "--";
+      const statusText = e.is_deleted === true ? "Eliminado" : (e.is_allocated === false ? "Eliminado" : "Asignado");
       rows += `
         <tr>
           <td class="mono-cell">${escapeHtml(e.inode || "--")}</td>
           <td class="mono-cell">${escapeHtml(e.name || "--")}</td>
-          <td>${escapeHtml(e.entry_type || "--")}</td>
-          <td class="mono-cell">${e.size_bytes ? Number(e.size_bytes).toLocaleString() : "0"}</td>
-          <td>${e.is_allocated ? "Asignado" : "Eliminado"}</td>
+          <td>${escapeHtml(typeText)}</td>
+          <td class="mono-cell">${escapeHtml(sizeText)}</td>
+          <td>${escapeHtml(statusText)}</td>
         </tr>
       `;
     }
 
     return `
       <p style="font-size: var(--fs-11); color: var(--color-tinta-secundaria); margin-bottom: 6px;">
-        Mostrando ${entries.length} de ${escapeHtml(body.total_entries || entries.length)} entradas (offset: ${escapeHtml(body.offset || 0)}, límite: ${escapeHtml(body.limit || entries.length)})
+        Mostrando ${escapeHtml(String(entries.length))} de ${escapeHtml(String(totalEntries))} entradas (offset: ${escapeHtml(String(offsetVal))}, límite: ${escapeHtml(String(limitVal))})
       </p>
       <table class="data-table">
         <thead>

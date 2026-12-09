@@ -199,3 +199,21 @@ def test_no_other_html_injection_sinks() -> None:
     js = _read_js()
     for sink in ("outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
         assert sink not in js, f"forbidden sink in app.js: {sink}"
+
+
+def test_app_js_supports_nested_listing_and_macb_metadata() -> None:
+    js = _read_js()
+    list_fn = re.search(r"function renderListDirectoryBody\(body\)\s*\{(.*?)\n  \}", js, re.DOTALL)
+    assert list_fn, "renderListDirectoryBody not found in app.js"
+    list_src = list_fn.group(1)
+    assert "body.listing" in list_src
+    assert "is_deleted" in list_src
+    assert "file_type" in list_src
+
+    meta_fn = re.search(r"function renderMetadataBody\(body\)\s*\{(.*?)\n  \}", js, re.DOTALL)
+    assert meta_fn, "renderMetadataBody not found in app.js"
+    meta_src = meta_fn.group(1)
+    assert "standard_information_times" in meta_src
+    assert "file_modified_utc" in meta_src
+    assert "is_directory" in meta_src
+

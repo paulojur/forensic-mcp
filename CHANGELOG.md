@@ -10,6 +10,16 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 
 - Lectura en solo-lectura de sesiones del agente (`agent/sessions/*.json`) desde el panel web.
 
+## [0.6.2] - 2026-12-09
+
+### Corregido
+
+- `web/app.js`: actualizadas `renderListDirectoryBody` y `renderMetadataBody` para leer la estructura real anidada de `DirectoryListingResult` (`body.listing.entries`, `is_deleted`, `file_type`) e `InodeMetadata` (`standard_information_times`, `is_directory`), manteniendo retrocompatibilidad con *fixtures* anteriores y escape sistemático mediante `escapeHtml(...)`. El esquema MCP expuesto (`docs/schema-exposed.json`) permanece idéntico a `v0.6.0`.
+
+### Añadido
+
+- `tests/test_frontend_rendering.py`: prueba `test_app_js_supports_nested_listing_and_macb_metadata` manteniendo intactas todas las aserciones de renderizado seguro ante XSS.
+
 ## [0.6.1] - 2026-12-09
 
 ### Corregido

@@ -83,7 +83,7 @@ def create_server(
     server = MCPServer(
         name="forensic-mcp",
         title="Forensic Read-Only MCP Server",
-        version="0.6.1",
+        version="0.6.2",
     )
 
     @server.tool(

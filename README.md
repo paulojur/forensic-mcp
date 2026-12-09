@@ -8,7 +8,7 @@ Impone un contrato de seguridad verificable en código sobre la evidencia y adju
 
 ## Estado actual
 
-Versión actual: `v0.6.1` (corrección de `scripts/export_findings.py`; núcleo MCP sin cambios respecto a `v0.6.0`).
+Versión actual: `v0.6.2` (corrección de renderizado en `web/app.js`; núcleo MCP sin cambios respecto a `v0.6.0`).
 
 - Implementado: servidor MCP sobre transporte `stdio` con seis herramientas expuestas (`hash_evidence_file`, `get_file_metadata`, `list_directory`, `build_timeline`, `run_catalog_script`, `parse_activity_log`), catálogo estático e inmutable de *scripts* preaprobados (`config/scripts.catalog.json`, RF5), *parsing* estructurado de registros de actividad de texto y `.evt` legado (`parse_activity_log`, RF4), resolución acotada de rutas con caché por sesión (`src/forensic_mcp/tools/paths.py`), panel web desconectado (`web/`, `ui_server.py`) con cadena criptográfica de dictámenes (`decisions.jsonl`), y capa agéntica CLI (`scripts/agent.py`) para las condiciones `A`, `B`, `B-sin-abstencion` y `C`.
 - Fuera de esta fase: lectura directa de `agent/sessions/*.json` desde el panel web, chat libre en el frontend y empaquetado en Docker.
