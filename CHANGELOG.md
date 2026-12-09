@@ -10,6 +10,16 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 
 - Lectura en solo-lectura de sesiones del agente (`agent/sessions/*.json`) desde el panel web.
 
+## [0.6.1] - 2026-12-09
+
+### Corregido
+
+- `scripts/export_findings.py`: corregidos los parámetros enviados a `list_directory` (`dir_inode` en lugar de los parámetros obsoletos `inode`/`path`) y el inodo real de `Documents and Settings` en `hacking-case.dd` (`3671` en lugar de `1165`, oculto anteriormente por validación previa). El esquema MCP expuesto al modelo (`docs/schema-exposed.json`) permanece idéntico a `v0.6.0`.
+
+### Añadido
+
+- `tests/test_export_findings.py`: prueba unitaria de regresión que valida los 13 hallazgos exportados y comprueba las claves emitidas contra el esquema real de `list_tools()`.
+
 ## [0.6.0] - 2026-12-04
 
 ### Añadido

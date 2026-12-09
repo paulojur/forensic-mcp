@@ -126,7 +126,7 @@ async def export_all_findings(
     # 3. Directory listing findings (4 items)
     listing_targets = [
         ("finding-006", None, None, "Listado de directorio raíz de la partición NTFS"),
-        ("finding-007", "1165", None, "Listado de directorio de perfiles de usuario (Documents and Settings)"),
+        ("finding-007", "3671", None, "Listado de directorio de perfiles de usuario (Documents and Settings)"),
         ("finding-008", None, "/WINDOWS", "Listado de directorio del sistema (/WINDOWS)"),
         ("finding-009", None, "/Documents and Settings/Mr. Evil", "Listado del perfil de usuario investigado (Mr. Evil)"),
     ]
@@ -142,10 +142,9 @@ async def export_all_findings(
             "offset": 0,
             "source_hash": known_source_hash,
         }
-        if inode is not None:
-            args["inode"] = inode
-        if path is not None:
-            args["path"] = path
+        target_dir = inode or path
+        if target_dir is not None:
+            args["dir_inode"] = target_dir
 
         call_list = await server.call_tool("list_directory", args)
         list_payload = call_list.structured_content or {}
