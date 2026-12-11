@@ -49,3 +49,4 @@ campaign/
 
 # Memoria del TFM y documentos de lectura (nunca se versionan)
 *.pdf
+*.docx

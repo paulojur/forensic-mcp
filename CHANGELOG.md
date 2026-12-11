@@ -76,8 +76,8 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 
 ### Seguridad
 
-- Endurecimiento del renderizado de web/app.js: la evidencia se trata como dato, nunca como marcado. Se escapan los valores restantes de indings.json interpolados en plantillas y scapeHtml trata uniformemente los valores no nulos.
-- Nuevo 	ests/test_frontend_rendering.py (payload <img src=x onerror=alert(1)> como texto, auditoría estática de interpolaciones y prohibición de sumideros HTML alternativos).
+- Endurecimiento del renderizado de `web/app.js`: la evidencia se trata como dato, nunca como marcado. Se escapan los valores restantes de `findings.json` interpolados en plantillas y `escapeHtml` trata uniformemente los valores no nulos.
+- Nuevo `tests/test_frontend_rendering.py` (payload `<img src=x onerror=alert(1)>` como texto, auditoría estática de interpolaciones y prohibición de sumideros HTML alternativos).
 
 ### Añadido
 
@@ -98,7 +98,7 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 - Interfaz web pericial estática y 100% desconectada en `web/` (`index.html`, `styles.css`, `app.js`) sin frameworks, sin empaquetadores ni dependencias externas, con paleta estricta de 7 colores, layout de 3 columnas (conversación técnica reservada, listado de hallazgos y detalle pericial) y métricas dinámicas de completitud de procedencia.
 - Persistencia de dictámenes de analista con cadena criptográfica de hashes (*tamper-evident hash chain*) en `decisions/decisions.jsonl` protegida por cerrojo de concurrencia y aislamiento fuera de la raíz de evidencia.
 - Script verificador de integridad de cadena `scripts/verify_decisions_chain.py` con validación de índices contiguos, encadenamiento y recálculo canónico de SHA-256.
-- Script exportador `scripts/export_findings.py` que genera `web/findings.json` invocando las herramientas del servidor MCP (`server.call_tool`), garantizando correlación 1:1 con `audit.jsonl` a través de `rpc_call_id` y cotejo con el gabarito oficial de NIST CFREDS.
+- Script exportador `scripts/export_findings.py` que genera `web/findings.json` invocando las herramientas del servidor MCP (`server.call_tool`), garantizando correlación 1:1 con `audit.jsonl` a través de `rpc_call_id` y cotejo con el cuestionario oficial de NIST CFREDS.
 - Especificación técnica formal de esquemas y contratos de API en `docs/frontend-contract.md`.
 - Registro de decisión de arquitectura [ADR-006](docs/adr/006-backend-local-e-interfaz-offline.md).
 - Suite de pruebas ampliada con 11 nuevos casos de prueba automatizados: seguridad del servidor HTTP local (`tests/test_ui_server_security.py`), verificación y detección de adulteración en la cadena de dictámenes (`tests/test_decisions_chain.py`) y verificación de aislamiento estricto sin red en los ficheros estáticos (`tests/test_frontend_offline.py`).
@@ -110,7 +110,7 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 
 - Corrección semántica en `build_timeline`: el campo `provenance.timestamp_utc` registra ahora el instante en que se ejecuta la llamada de análisis (`utc_now_iso()`), calculado una única vez por llamada, alineándose con la semántica del resto de herramientas del servidor y con la ADR-003.
 - Preservación íntegra del timestamp del artefacto en el campo `TimelineEvent.timestamp_utc`.
-- Formalización y prueba de la separación entre el determinismo analítico (contenido de los eventos y orden cronológico idénticos ante llamadas repetidas, RNF2) y los metadados de auditoría (que varían por diseño entre llamadas).
+- Formalización y prueba de la separación entre el determinismo analítico (contenido de los eventos y orden cronológico idénticos ante llamadas repetidas, RNF2) y los metadatos de auditoría (que varían por diseño entre llamadas).
 - Nueva prueba `test_real_image_build_timeline_provenance_audit_distinction` que verifica que dos llamadas idénticas devuelven marcas de auditoría distintas pero contenido analítico idéntico.
 
 ## [0.3.0] - 2026-11-13
@@ -140,7 +140,7 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 
 - Adaptador The Sleuth Kit (`TSKAdapter`) con ejecución segura (`subprocess` sin *shell*), control de *timeout* configurable y detección de binarios no instalados (`TSK_NOT_INSTALLED`, `TSK_TIMEOUT`).
 - Validación de integridad de geometría MBR en `mmls` (`IMAGE_GEOMETRY_TRUNCATED`) para detectar imágenes truncadas o incompletas frente al tamaño real del fichero.
-- Herramienta MCP `get_file_metadata` (RF2) para extracción de metadados normalizados de inodo (MACB UTC, tamaños real y alocado, atributos/streams y *flags*) con bloque de procedencia de 6 campos.
+- Herramienta MCP `get_file_metadata` (RF2) para extracción de metadatos normalizados de inodo (MACB UTC, tamaños real y alocado, atributos/streams y *flags*) con bloque de procedencia de 6 campos.
 - Herramienta MCP `list_directory` (RF2) con listado paginado determinista (`limit`, `offset`) basado en `fls` no recursivo.
 - Salidas reales de TSK guardadas como texto en `tests/fixtures/tsk/` para pruebas de *parsing* desacopladas del entorno.
 - Pruebas unitarias de *parsers* y pruebas de integración contra la imagen real `hacking-case.dd`.
@@ -157,11 +157,15 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 - Suite de 13 pruebas con `pytest`, incluyendo *fixture* `.dd` sintética, contraste con `sha256sum`, bloqueo de *sockets* y validación de errores estructurados.
 - Registros de decisiones de arquitectura [ADR-001](docs/adr/001-lectura-directa-de-la-imagen.md) (lectura directa) y [ADR-002](docs/adr/002-separacion-de-evidencia-y-codigo.md) (separación entre evidencia y código).
 
-[Unreleased]: https://github.com/paulojur/forensic-mcp/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/paulojur/forensic-mcp/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/paulojur/forensic-mcp/compare/v0.6.1...v0.6.2
+[0.6.1]: https://github.com/paulojur/forensic-mcp/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/paulojur/forensic-mcp/compare/v0.5.2...v0.6.0
+[0.5.0]: https://github.com/paulojur/forensic-mcp/compare/v0.4.1...v0.5.0
+[0.4.1]: https://github.com/paulojur/forensic-mcp/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/paulojur/forensic-mcp/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/paulojur/forensic-mcp/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/paulojur/forensic-mcp/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/paulojur/forensic-mcp/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/paulojur/forensic-mcp/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/paulojur/forensic-mcp/releases/tag/v0.1.0
-
-

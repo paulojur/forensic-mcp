@@ -22,7 +22,7 @@ Versión actual: `v0.6.2` (corrección de renderizado en `web/app.js`; núcleo M
   - `binutils` (`strings`)
   - `libevt-utils` (`20200926-1.1build1`: `evtinfo`, `evtexport`)
 
-Windows nativo no se soporta en esta fase porque la verificación de hashes contra la utilidad estándar del sistema (`sha256sum`) y las futuras herramientas forenses de línea de comandos (The Sleuth Kit) dependen de un entorno POSIX.
+Windows nativo no se soporta en esta fase porque la verificación de hashes contra la utilidad estándar del sistema (`sha256sum`) y las herramientas forenses de línea de comandos (The Sleuth Kit y `libevt-utils`) dependen de un entorno POSIX.
 
 ## Evidencias forenses
 
@@ -90,7 +90,7 @@ Si la variable no está configurada, las pruebas de integración con imagen real
 La versión v0.4.0 incluye un panel de revisión desconectado (*offline*) en `web/` para inspeccionar los hallazgos periciales y registrar dictámenes de analista con cadena criptográfica de custodia.
 
 > [!NOTE]
-> En la columna izquierda del panel, la zona de interacción de conversación técnica se presenta visualmente desactivada. La integración autónoma del agente de IA corresponde al siguiente hito (v0.5.0).
+> La orquestación agéntica reside en el arnés CLI (`scripts/agent.py`); la integración del chat en vivo dentro del panel web queda reservada como trabajo futuro.
 
 Al final de la columna de detalle, el bloque plegable «Guía de lectura de la procedencia» explica los seis campos de procedencia y distingue la fecha del artefacto de la fecha del acto pericial.
 
@@ -182,7 +182,7 @@ python scripts/agent.py --condition C \
 - `docs/schema-exposed.json`: volcado canónico del esquema `list_tools()` expuesto al modelo en `v0.6.0`.
 - `docs/frontend-contract.md`: especificación técnica formal del contrato de datos entre el servidor y el panel de revisión web.
 - `agent/prompts/`: prompts de sistema versionados en castellano (`system_es.md` y variante de ablación `system_es_sin_abstencion.md`).
-- `src/forensic_mcp/models.py`: modelos Pydantic de procedencia (`Provenance`), hashes (`HashResult`), metadados (`FileMetadataResult`), directorios (`DirectoryListingResult`), líneas temporales (`TimelineResult`), catálogo (`CatalogScriptResult`), registros de actividad (`ActivityLogResult`) y errores estructurados (`StructuredError`).
+- `src/forensic_mcp/models.py`: modelos Pydantic de procedencia (`Provenance`), hashes (`HashResult`), metadatos (`FileMetadataResult`), directorios (`DirectoryListingResult`), líneas temporales (`TimelineResult`), catálogo (`CatalogScriptResult`), registros de actividad (`ActivityLogResult`) y errores estructurados (`StructuredError`).
 - `src/forensic_mcp/catalog.py`: cargador inmutable, validador de tipos/dominios y ejecutor `shell=False` del catálogo de *scripts* preaprobados.
 - `src/forensic_mcp/evidence.py`: guardián de acceso de solo lectura (`open_evidence_readonly`) y confinamiento de rutas (`resolve_evidence_path`).
 - `src/forensic_mcp/audit.py`: registrador de auditoría JSONL *append-only* aislado del directorio de evidencias.
@@ -191,7 +191,7 @@ python scripts/agent.py --condition C \
 - `src/forensic_mcp/agent.py`: harness del agente (cliente HTTP `urllib` solo loopback, política de presupuesto de 2048 tokens, puerta humana `s/n` y registro de sesiones).
 - `src/forensic_mcp/adapters/tsk.py`: adaptador de The Sleuth Kit (`mmls`, `fls`, `istat`, `icat`, `ifind`) con verificación de geometría MBR, timeouts, *parsers* y extracción acotada.
 - `src/forensic_mcp/tools/hashing.py`: cálculo y verificación interna de hashes MD5 y SHA-256 (RF1).
-- `src/forensic_mcp/tools/metadata.py`: extracción de metadados normalizados y listado paginado de directorios (RF2).
+- `src/forensic_mcp/tools/metadata.py`: extracción de metadatos normalizados y listado paginado de directorios (RF2).
 - `src/forensic_mcp/tools/paths.py`: normalización acotada de rutas Windows/POSIX y resolución a inodo con caché por sesión.
 - `src/forensic_mcp/tools/timeline.py`: generación en flujo, filtrado y paginación determinista de líneas temporales (RF3).
 - `src/forensic_mcp/tools/activity_log.py`: *parsing* estructurado de registros de actividad de texto y `.evt` legado (RF4).
